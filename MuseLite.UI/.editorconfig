@@ -11,6 +11,15 @@ dotnet_diagnostic.CS8933.severity = none
 # repo, which has no parent .editorconfig to inherit the global suppression from.
 dotnet_diagnostic.S1125.severity = none
 
+# S104: file-length gate. Parameterized Sonar rule — INACTIVE by default (AnalysisMode=All governs the
+# CA rules only). This severity line is the on-switch; the threshold is set in the repo-root SonarLint.xml
+# (referenced as an AdditionalFile via the repo-root Directory.Build.props) to 300 lines of code per file.
+dotnet_diagnostic.S104.severity = error
+
+# S138: method-length gate. Same activation mechanics as S104 above; runs at the default 80 lines per
+# method (no SonarLint.xml override for it).
+dotnet_diagnostic.S138.severity = error
+
 # Don't require ConfigureAwait in ASP.NET Core apps
 dotnet_diagnostic.CA2007.severity = none
 

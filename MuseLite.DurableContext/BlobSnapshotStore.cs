@@ -3,7 +3,7 @@ using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// Azure Blob <see cref="ISnapshotStore"/>: the cloud backend that persists the durable session

@@ -3,9 +3,9 @@ using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
-using MyAssistant.ApprovalPolicy;
+using MuseLite.ApprovalPolicy;
 
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>Azure Blob implementation of the policy store: a block blob for the rule document,
 /// append blobs for the append-only logs. Lives in an agent-inaccessible container.</summary>

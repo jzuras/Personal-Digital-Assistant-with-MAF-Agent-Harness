@@ -1,4 +1,4 @@
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 /// <summary>
 /// Records every silent auto-approval so that even granted actions are visible after the

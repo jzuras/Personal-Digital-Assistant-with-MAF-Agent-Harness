@@ -1,0 +1,37 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# LOCAL SIMULATION AID — NOT part of the repo. Do NOT commit it.
+#
+# Why this exists:
+#   Your gh-repo lives under C:\Users\Jim\source\, so its builds inherit the
+#   global C:\Users\Jim\source\.editorconfig — which (among other things)
+#   suppresses SonarAnalyzer S1125. Anyone who clones the repo from GitHub does
+#   NOT have that global file, so their build sees a different, stricter config.
+#   That difference is invisible to you locally, which is how a portability gap
+#   (e.g. MuseLite.UI relying on the global S1125 suppression) can ship broken.
+#
+# What this does:
+#   EditorConfig resolution walks UP the directory tree until it finds a file
+#   marked "root = true", then stops. Placing this at the gh-repo ROOT makes that
+#   directory the top of the chain, so the global source/.editorconfig is NEVER
+#   consulted for anything in the gh-repo. That reproduces exactly what an
+#   external puller's build sees. It declares no settings of its own — it only
+#   cuts the chain.
+#
+# How to use:
+#   1. Copy this file to the gh-repo ROOT and rename it to ".editorconfig".
+#   2. Add a ROOT-ANCHORED ignore to the gh-repo .gitignore:   /.editorconfig
+#      (the leading slash matches ONLY the repo-root file, leaving the per-project
+#       MuseLite.UI/.editorconfig etc. tracked and pushed as normal).
+#   3. Build. Expect MuseLite.UI to FAIL (S1125 fires on its is true/is false
+#      usages and collides with the JCZ002 "is false" requirement). The other
+#      four projects should still build (their .editorconfig files duplicate the
+#      S1125 suppression). Any ADDITIONAL failures are further portability gaps
+#      worth fixing the same way (duplicate the suppression into that project's
+#      .editorconfig).
+#   4. After we add the S1125 suppression to MuseLite.UI/.editorconfig, rebuild
+#      with this file still in place and confirm MuseLite.UI now builds — that
+#      proves the fix works for external pullers.
+#
+# Keep it gitignored (or delete it) when you are done simulating.
+# ─────────────────────────────────────────────────────────────────────────────
+root = true

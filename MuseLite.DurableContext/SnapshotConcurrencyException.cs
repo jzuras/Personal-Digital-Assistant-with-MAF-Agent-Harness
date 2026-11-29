@@ -1,4 +1,4 @@
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// Thrown by <see cref="ISnapshotStore.ArchiveAsync"/> when the current snapshot changed under the

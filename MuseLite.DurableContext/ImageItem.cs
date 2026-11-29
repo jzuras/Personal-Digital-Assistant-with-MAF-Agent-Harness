@@ -1,13 +1,19 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// One image from the <c>show_images</c> tool, for the client to render inline. Only <see cref="Url"/> is
 /// required; the rest improve presentation. A shared serialization contract: the server's tool produces it,
 /// and <see cref="DurableHistoryReader"/> reconstructs it from the stored tool result during hydration.
 /// </summary>
+/// <remarks>
+/// Intentionally independent twin of the client-side <c>MuseLite.UI.Models.ImageItem</c> (separate deployables
+/// over AG-UI JSON, no shared contracts project). Deliberate divergence: here <c>Url</c> is <c>required</c>;
+/// the client copy makes it non-<c>required</c> defaulting to <c>""</c> so a malformed value renders rather
+/// than throws. Keep the other fields (<c>alt</c>/<c>caption</c>/<c>sourceUrl</c>) in sync across both.
+/// </remarks>
 [SuppressMessage(
     "Design",
     "CA1056:URI-like properties should not be strings",

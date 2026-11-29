@@ -1,6 +1,6 @@
 // Copyright (c) Microsoft. All rights reserved.
 
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// Local-filesystem <see cref="ISnapshotStore"/>: the dev/test backend that writes the durable

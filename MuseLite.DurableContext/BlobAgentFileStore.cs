@@ -3,7 +3,7 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Microsoft.Agents.AI;
 
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>Azure Blob implementation of the agent file store (flat blobs; "/" emulates directories).</summary>
 public sealed class BlobAgentFileStore : AgentFileStore

@@ -2,9 +2,9 @@ using Azure.Identity;
 using Azure.Storage.Blobs;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Configuration;
-using MyAssistant.ApprovalPolicy;
+using MuseLite.ApprovalPolicy;
 
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// Composes the three durable stores — session snapshot, policy/accountability, and agent working

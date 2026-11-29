@@ -7,6 +7,13 @@ namespace MuseLite.AgenticUI;
 /// state delta. The client applies <c>replace</c> ops on the paths <c>/steps/{index}/status</c> and
 /// <c>/steps/{index}/description</c> to its mirrored plan state.
 /// </summary>
+/// <remarks>
+/// Intentionally independent twin of the client's <c>MuseLite.UI.Models.JsonPatchOperation</c> (separate
+/// deployables over AG-UI JSON, no shared contract). Divergence by role: this is the PRODUCER copy, so
+/// <see cref="Value"/> is typed <c>object?</c> (serialized out); the client's CONSUMER copy types it as
+/// <c>JsonElement</c> (parsed on receipt) and is <c>public</c>. Keep the <c>op</c>/<c>path</c>/<c>value</c>/
+/// <c>from</c> wire names in sync.
+/// </remarks>
 internal sealed class JsonPatchOperation
 {
     /// <summary>Gets or sets the operation type (always <c>"replace"</c> for the plan tools).</summary>

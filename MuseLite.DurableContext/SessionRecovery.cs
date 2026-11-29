@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Agents.AI;
 
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// Recovery for a poisoned server-side conversation pointer. When the chat service runs in
@@ -22,7 +22,7 @@ namespace MyAssistant.DurableContext;
 /// This type is deliberately host-agnostic (it takes an <see cref="AIAgent"/> and an
 /// <see cref="AgentSession"/> and returns a repaired session) so the same logic is reusable across
 /// hosts; only the per-host error-handling wiring differs. It lives
-/// in this shared <c>MyAssistant.DurableContext</c> library for that reason.
+/// in this shared <c>MuseLite.DurableContext</c> library for that reason.
 /// </para>
 /// <para>
 /// DESIGN TRIP-WIRE — server-side use is intentionally RETIRED on the current path, not merely

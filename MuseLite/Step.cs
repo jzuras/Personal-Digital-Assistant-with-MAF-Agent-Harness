@@ -6,6 +6,10 @@ namespace MuseLite.AgenticUI;
 /// One step in a <see cref="Plan"/>. The client mirrors this shape (property names <c>description</c> and
 /// <c>status</c>) to render each row of its Task Progress card.
 /// </summary>
+/// <remarks>
+/// Client twin: the intentionally independent <c>MuseLite.UI.Models.TaskStep</c>. Deliberate divergence:
+/// <c>Description</c> is <c>required</c> here, while the client copy defaults it to <c>""</c>.
+/// </remarks>
 internal sealed class Step
 {
     /// <summary>Gets or sets the human-readable description of the step.</summary>

@@ -103,22 +103,30 @@
                     by editing <code>approval-rules.json</code> in the <code>working/</code> folder.
                 </span>
                 <div class="approval-actions">
-                    <button class="approval-approve" @onclick="AlwaysApproveAsync">Yes, remember</button>
-                    <button class="approval-once" @onclick="() => RespondToApprovalAsync(true)">No, just once</button>
+                    <button class="approval-approve" @onclick="AlwaysApproveAsync" disabled="@ApprovalActionsBlocked">Yes, remember</button>
+                    <button class="approval-once" @onclick="() => RespondToApprovalAsync(true)" disabled="@ApprovalActionsBlocked">No, just once</button>
                 </div>
             </div>
         }
         else
         {
             <div class="approval-actions">
-                <button class="approval-approve" @onclick="() => RespondToApprovalAsync(true)">Approve once</button>
-                <button class="approval-always" @onclick="ShowRememberConfirm" disabled="@OperationsUnavailable" title="@AlwaysApproveDisabledReason">Always approve</button>
-                <button class="approval-deny" @onclick="() => RespondToApprovalAsync(false)">Deny</button>
+                <button class="approval-approve" @onclick="() => RespondToApprovalAsync(true)" disabled="@ApprovalActionsBlocked">Approve once</button>
+                <button class="approval-always" @onclick="ShowRememberConfirm" disabled="@(OperationsUnavailable || ApprovalActionsBlocked)" title="@AlwaysApproveDisabledReason">Always approve</button>
+                <button class="approval-deny" @onclick="() => RespondToApprovalAsync(false)" disabled="@ApprovalActionsBlocked">Deny</button>
             </div>
         }
     </div>
 }
 
 <div class="chat-container">
-    <ChatInput OnSend="@AddUserMessageAsync" @ref="@ChatInput" Disabled="@(ConnectionPending || ResetInFlight)" />
+    @if (CurrentResponseMessage is not null)
+    {
+        <button class="stop-response" @onclick="@(() => StopCurrentResponse(StopReason.UserStopped))" title="Stop the current response">Stop</button>
+    }
+    else if (PendingApproval is not null)
+    {
+        <button class="stop-response" @onclick="StopPendingApproval" disabled="@ApprovalActionsBlocked" title="Dismiss the pending request without running it">Stop</button>
+    }
+    <ChatInput OnSend="@AddUserMessageAsync" @ref="@ChatInput" Disabled="@(ConnectionPending || ResetInFlight || AlwaysApproveInFlight || PendingApproval is not null)" />
 </div>

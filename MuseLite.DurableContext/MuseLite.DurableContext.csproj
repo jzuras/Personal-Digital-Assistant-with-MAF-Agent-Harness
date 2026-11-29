@@ -1,9 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
     <!--
       Microsoft.Agents.AI.AgentSessionStore is marked [Experimental("MAAI001")] in the 1.25.0
       preview; deriving MyAgentSessionStore from it emits MAAI001. Suppressed project-wide because
@@ -13,37 +10,25 @@
     <NoWarn>$(NoWarn);MAAI001</NoWarn>
   </PropertyGroup>
 
-  <!-- Build-time enforcement (mirrors MuseLite.UI + the nuget-audit reference); see the
-       MyAssistant.ApprovalPolicy csproj for the per-property rationale. -->
-  <PropertyGroup>
-    <AnalysisLevel>latest</AnalysisLevel>
-    <AnalysisMode>All</AnalysisMode>
-    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <GenerateDocumentationFile>true</GenerateDocumentationFile>
-  </PropertyGroup>
-
   <!--
     Framework-agnostic durable-context building blocks, shared across hosts. Depends only on
-    Microsoft.Agents.AI[.Abstractions], never on a UI shell or on hosting. Versioned to match
-    the server stack. Home for SessionRecovery now, and (later slices) MyAgentSessionStore +
-    SessionRecoveringAgent.
+    Microsoft.Agents.AI[.Abstractions], never on a UI shell or on hosting. Package versions are
+    centralized in Directory.Packages.props (the whole MAF stack is unified there).
   -->
   <ItemGroup>
-    <PackageReference Include="Microsoft.Agents.AI" Version="1.27.0" />
+    <PackageReference Include="Microsoft.Agents.AI" />
     <!-- DurableHistoryReader builds a throwaway dummy-client harness agent to deserialize a session and read
-         its transcript (no model). AsHarnessAgent + InMemoryChatHistoryProvider live here. Pinned to match the
-         server stack (1.27.0); this also forces Microsoft.Agents.AI to 1.27.0 above. -->
-    <PackageReference Include="Microsoft.Agents.AI.Harness" Version="1.27.0" />
+         its transcript (no model). AsHarnessAgent + InMemoryChatHistoryProvider live here. -->
+    <PackageReference Include="Microsoft.Agents.AI.Harness" />
     <!-- Azure Blob backend for the durable stores (BlobSnapshotStore / BlobPolicyTextStore /
          BlobAgentFileStore). -->
-    <PackageReference Include="Azure.Storage.Blobs" Version="12.29.2" />
+    <PackageReference Include="Azure.Storage.Blobs" />
     <!-- DurableStorage composes the stores from configuration (shared by every process that touches the
          durable state, so backend selection and key layout cannot drift between them). It owns the keyless
-         DefaultAzureCredential path, hence the Azure.Identity reference; the Configuration.Abstractions pin
-         matches the version already in this project's transitive graph. -->
-    <PackageReference Include="Azure.Identity" Version="1.21.0" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.3" />
+         DefaultAzureCredential path, hence the Azure.Identity reference; Configuration.Abstractions supplies
+         IConfiguration. -->
+    <PackageReference Include="Azure.Identity" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
   </ItemGroup>
 
   <ItemGroup>
@@ -51,11 +36,6 @@
          DurableStorage selects. MuseLite.ApprovalPolicy stays zero-external-dependency; the
          storage-SDK-backed implementation lives here instead. -->
     <ProjectReference Include="..\MuseLite.ApprovalPolicy\MuseLite.ApprovalPolicy.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="SonarAnalyzer.CSharp" Version="10.25.0.139117" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="17.14.15" PrivateAssets="all" />
   </ItemGroup>
 
 </Project>

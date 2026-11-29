@@ -1,7 +1,7 @@
 using Microsoft.Agents.AI;
 using MuseLite.AgenticUI;
-using MyAssistant.ApprovalPolicy;
-using MyAssistant.DurableContext;
+using MuseLite.ApprovalPolicy;
+using MuseLite.DurableContext;
 
 namespace MuseLite;
 

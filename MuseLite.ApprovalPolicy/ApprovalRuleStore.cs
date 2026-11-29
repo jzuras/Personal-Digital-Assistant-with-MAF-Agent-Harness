@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 /// <summary>
 /// The durable, project-scoped store of exact-argument approval grants. Backed by a pluggable
@@ -102,7 +102,24 @@ public sealed class ApprovalRuleStore
         await this.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            List<ApprovalRule> rules = await this.LoadAsync().ConfigureAwait(false);
+            List<ApprovalRule> rules;
+            try
+            {
+                rules = await this.LoadAsync().ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                // Fail OPEN on a corrupt rule document — but ONLY here. This predicate runs mid agent-turn;
+                // an unhandled parse error would break the gated-tool check for the whole turn (the exact
+                // failure this guards). Treating a corrupt document as "no durable grants" makes the call
+                // fall back to a human prompt — never a silent approval, so failing open is the safe
+                // direction. The write/list ops (AddRuleAsync/RemoveRuleAsync/GetRulesAsync) deliberately do
+                // NOT catch: they are explicit UI-initiated calls that should surface the error — and a
+                // write that swallowed this would overwrite (destroy) the corrupt file on its next save. A
+                // crash-truncated file is now unlikely (FilePolicyTextStore writes atomically); a bad hand
+                // edit stays possible since the document is user-editable.
+                return false;
+            }
 
             // Materialize once: the same argument map feeds both exact canonicalization (and the audit
             // record) and per-rule subset extraction, so a single-pass enumerable is never read twice.
@@ -298,6 +315,13 @@ public sealed class ApprovalRuleStore
     /// written by another process, or a hand edit/revocation of the document, take effect on the
     /// very next gated call.
     /// </summary>
+    /// <remarks>
+    /// Throws <see cref="JsonException"/> if the document exists but cannot be parsed (corruption or a bad
+    /// hand edit). This is intentional and must NOT be changed to fail open here: only
+    /// <see cref="IsApprovedAsync"/> catches it (the mid-turn predicate that must never throw, failing open
+    /// to a human prompt). The write/list ops let it propagate so they surface the error and never overwrite
+    /// a corrupt document.
+    /// </remarks>
     /// <returns>The current list of rules (never <see langword="null"/>).</returns>
     private async Task<List<ApprovalRule>> LoadAsync()
     {

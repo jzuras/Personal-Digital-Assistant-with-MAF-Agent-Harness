@@ -1,4 +1,4 @@
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 /// <summary>
 /// An <see cref="IApprovalAuditLog"/> that appends one human-readable line per silent auto-approval

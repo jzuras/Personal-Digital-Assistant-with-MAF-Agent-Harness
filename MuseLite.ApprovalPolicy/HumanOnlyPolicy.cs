@@ -1,4 +1,4 @@
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 // DESIGN TRIP-WIRE: this floor only decides "may this be auto-approved?". In an unattended
 // context (no human to answer a prompt), that is not enough — also gate the toolset by context

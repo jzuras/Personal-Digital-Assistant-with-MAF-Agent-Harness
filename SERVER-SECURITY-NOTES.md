@@ -90,8 +90,9 @@ is the classic "bind the approval to exactly what was shown" problem; the standa
 content/arguments hash of the proposed call at propose time and verify it before executing.)
 
 **Scope — this affects only the interactive approval round-trip.** Durable, standing auto-approvals are
-**not** affected: they are evaluated entirely server-side from the rule store, with no client
-involvement.
+**not** affected *when evaluated* — they are read entirely server-side from the rule store, with no client
+involvement. (The separate question of *writing* a standing grant — the `/approvals` op — has its own
+unbound-write trade-off; see the standing-grant WRITE-path bullet in the multi-user section below.)
 
 ## When it's fine vs. when it's not
 
@@ -158,11 +159,34 @@ more than one user must add them:
   still add **authentication + per-caller isolation** (next bullet) so an approval cannot be mis-paired
   across principals; a content/args-hash check is now optional belt-and-suspenders, not a required
   substitute.
+- **Authorization on the standing-grant WRITE path.** Distinct from the resume binding above (which is
+  about the interactive round-trip) and from evaluating existing rules (already fully server-side): the
+  `/approvals` op *creates* an auto-approval rule from a trusted `{toolName, arguments}` body, with **no
+  check that the server ever proposed that call to a human** (only the human-only floor + canonicalization
+  guard it — see the `PersistApprovalAsync` trip-wire comment). Fine for a single first-party client; for
+  multi-user/exposed, bind the write to a server-recorded pending approval (carry the resume's request id
+  and verify the echoed tool + args) so a caller cannot grant itself a standing approval that was never
+  shown. *(Consciously accepted at design time for single-user; first surfaced as an explicit multi-user
+  requirement here 2026-11-21.)*
 - **Concurrency control on the session store.** The single-user store relies on a **single-writer guard**
   for crash-safety only (one user ⇒ access to the one context is already serial). With multiple concurrent
   callers hitting their own contexts — or worse, racing on a shared one — this becomes a genuine concurrency
   problem: the store needs atomic compare-and-swap / optimistic-concurrency (e.g. ETag/conditional writes on
   a blob backend), not just temp-then-rename.
+
+  A concrete instance is the **"new conversation" reset racing an in-flight turn's save**: the reset
+  archives the current snapshot, and a turn's save that lands *after* that archive recreates it from
+  pre-reset content, silently undoing the reset ("resurrection"). **Single-user is safe without a
+  store-level guard** because the UI disables reset during an active turn; the post-turn snapshot write
+  completes in milliseconds while a human reset is a deliberate two-step confirm that takes far longer; and
+  a stuck turn is cancelled before its reset archives (killing the hung model call, so it never completes or
+  saves). None of those hold for **concurrent, machine-speed callers** (a second client, scripted requests),
+  which can hit the millisecond window — so a multi-user/exposed deployment must add **optimistic concurrency
+  on the snapshot write**: capture a version/ETag at load and verify it on write, rejecting a save whose
+  generation was archived or overwritten in between. (This write-side guard was prototyped during
+  single-user development and removed as unnecessary there. The blob backend's `ArchiveAsync` already
+  carries an ETag `If-Match` on its delete — the archive-side half of the same idea; the missing piece is
+  the symmetric check on the write.)
 - **Memory-as-untrusted-input, at scale.** The assistant already treats files/web/memory as data, not
   instructions (a prompt clause). Once memory is shared, imported, or multi-tenant, that discipline becomes
   load-bearing against memory-poisoning (a documented 2026 attack class, incl. the SpAIware ChatGPT-memory

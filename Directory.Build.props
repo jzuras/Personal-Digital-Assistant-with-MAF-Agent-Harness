@@ -1,0 +1,44 @@
+<Project>
+
+  <!-- Shared target framework + language settings for every project in the solution. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!-- Build-time enforcement for every project. AnalysisLevel/AnalysisMode=All enable the full
+       built-in CA analyzer set; GenerateDocumentationFile is required to activate IDE0005 at build
+       time; EnforceCodeStyleInBuild promotes .editorconfig IDE rules to build errors;
+       TreatWarningsAsErrors is a global requirement. Rules that conflict with a project's patterns
+       are suppressed in that project's own .editorconfig, not by relaxing the mode here. -->
+  <PropertyGroup>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>All</AnalysisMode>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!-- Deterministic restore: generate and commit packages.lock.json, and fail the build if the lock
+       file is out of date rather than silently updating it. The SDK is pinned in global.json so the
+       lock file is reproducible across machines. The nuget-audit build target (Directory.Build.targets)
+       keys off the lock file and requires it to be present. -->
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>true</RestoreLockedMode>
+  </PropertyGroup>
+
+  <!-- Analyzers applied to every project. Versions come from Directory.Packages.props (CPM). -->
+  <ItemGroup>
+    <PackageReference Include="SonarAnalyzer.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Shared SonarAnalyzer rule-parameter overrides (e.g. the S104 file-length threshold); rule
+       severities are switched on per project in each project's own .editorconfig. -->
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)SonarLint.xml" />
+  </ItemGroup>
+
+</Project>

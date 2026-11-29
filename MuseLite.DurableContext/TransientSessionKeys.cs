@@ -1,4 +1,4 @@
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// Reserved session-key shapes that mark a conversation as transient — i.e. NOT the one durable

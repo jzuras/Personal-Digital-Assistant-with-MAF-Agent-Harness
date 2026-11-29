@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 /// <summary>
 /// Produces a stable, canonical string for a tool call's arguments so that "the same

@@ -1,4 +1,4 @@
-namespace MyAssistant.DurableContext;
+namespace MuseLite.DurableContext;
 
 /// <summary>
 /// Backend-swappable persistence for a single opaque session snapshot blob. This is the one seam

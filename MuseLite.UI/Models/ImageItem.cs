@@ -6,6 +6,13 @@ namespace MuseLite.UI.Models;
 /// <summary>
 /// One image to display in the inline gallery, mirroring the server's <c>show_images</c> shape.
 /// </summary>
+/// <remarks>
+/// Intentionally independent twin of the server-side <c>MuseLite.DurableContext.ImageItem</c> (separate
+/// deployables over AG-UI JSON, no shared contracts project). Deliberate divergence: here <c>Url</c> is
+/// non-<c>required</c> and defaults to <c>""</c> so a malformed value renders as a broken image rather than
+/// throwing on deserialize; the server copy marks <c>Url</c> as <c>required</c>. Keep the other fields
+/// (<c>alt</c>/<c>caption</c>/<c>sourceUrl</c>) in sync across both.
+/// </remarks>
 [SuppressMessage(
     "Design",
     "CA1056:URI-like properties should not be strings",

@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 using MuseLite.AgenticUI;
-using MyAssistant.DurableContext;
+using MuseLite.DurableContext;
 
 namespace MuseLite;
 

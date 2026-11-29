@@ -77,6 +77,30 @@
     color: #55685f;
 }
 
+.stopped-partial-notice {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0.35rem 0 0.1rem;
+    font-size: 0.8125rem;
+    color: #6d6d6d;
+    font-style: italic;
+}
+
+.stopped-partial-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.05rem;
+    height: 1.05rem;
+    border-radius: 9999px;
+    background: rgba(120, 120, 120, 0.14);
+    color: #6d6d6d;
+    font-size: 0.62rem;
+    font-style: normal;
+    flex-shrink: 0;
+}
+
 .assistant-message {
     display: grid;
     grid-template-rows: min-content;

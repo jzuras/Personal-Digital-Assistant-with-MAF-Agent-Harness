@@ -1,4 +1,4 @@
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 /// <summary>
 /// The policy tier that governs how a tool/action class is approved. Modeled on the

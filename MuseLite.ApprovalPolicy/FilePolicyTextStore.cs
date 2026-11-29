@@ -1,4 +1,4 @@
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 /// <summary>
 /// Local-filesystem <see cref="IPolicyTextStore"/>: the dev backend that keeps the policy
@@ -49,7 +49,27 @@ public sealed class FilePolicyTextStore : IPolicyTextStore
     {
         ArgumentNullException.ThrowIfNull(content);
         Directory.CreateDirectory(this.RootDirectory);
-        await File.WriteAllTextAsync(this.PathFor(name), content, cancellationToken).ConfigureAwait(false);
+
+        // Crash-safe write: write to a .tmp sibling, then promote it atomically so a crash mid-write leaves
+        // the prior document intact (a plain WriteAllText can leave a truncated file that then fails to parse
+        // on the next read). No backup file is kept: unlike FileSnapshotStore — which retains a managed .prev
+        // as crash insurance and deletes it on archive — nothing here ever reads a backup, there is no
+        // lifecycle to clean one up, and the policy folder is where the user hand-edits the rule document, so
+        // a stray sibling would just be clutter. The atomicity comes from the rename, not from a backup.
+        string path = this.PathFor(name);
+        string tempPath = path + ".tmp";
+        await File.WriteAllTextAsync(tempPath, content, cancellationToken).ConfigureAwait(false);
+
+        if (File.Exists(path) is true)
+        {
+            // Atomic swap with no backup (null third arg): temp replaces current in one operation.
+            File.Replace(tempPath, path, null);
+        }
+        else
+        {
+            // First write: no current file to replace, so an atomic rename is enough.
+            File.Move(tempPath, path);
+        }
     }
 
     /// <inheritdoc/>

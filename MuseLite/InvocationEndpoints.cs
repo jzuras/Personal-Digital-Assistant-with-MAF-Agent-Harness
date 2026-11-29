@@ -1,6 +1,6 @@
 using Microsoft.Agents.AI;
-using MyAssistant.ApprovalPolicy;
-using MyAssistant.DurableContext;
+using MuseLite.ApprovalPolicy;
+using MuseLite.DurableContext;
 using System.Text.Json;
 
 namespace MuseLite;
@@ -132,6 +132,16 @@ internal static class InvocationEndpoints
     /// <param name="jsonOptions">Serializer options for the request body and JSON response.</param>
     private static async Task PersistApprovalAsync(HttpContext context, AssistantServer server, JsonSerializerOptions jsonOptions)
     {
+        // DESIGN TRIP-WIRE — this write is intentionally NOT bound to a shown approval. The request body
+        // ({toolName, arguments}) is trusted as-is: nothing checks that the server ever actually proposed
+        // this tool call to a human (there is no pending-request id to match). The only guards are the two
+        // in the doc above (human-only floor + server canonicalization). That is acceptable ONLY for a
+        // single, trusted, first-party client on a non-exposed server. Before (a) exposing this endpoint to
+        // clients you don't control / going multi-user, OR (b) adding any gated-but-persistable tool with
+        // real side effects, bind this write to a server-recorded pending approval — e.g. carry the same
+        // request id the interactive approval resume uses and verify the echoed tool name + arguments match
+        // what the server has actually pending — so a caller cannot grant itself a standing approval that
+        // was never shown.
         PersistApprovalRequest? request = await context.Request
             .ReadFromJsonAsync<PersistApprovalRequest>(jsonOptions, context.RequestAborted)
             .ConfigureAwait(false);
@@ -167,6 +177,9 @@ internal static class InvocationEndpoints
     // tool's name and the exact arguments it was called with; the server canonicalizes the arguments (so the
     // written rule matches the auto-approval predicate, which canonicalizes the same way) and writes a durable
     // rule. Serialized camelCase ({toolName, arguments}).
+    // Intentionally independent twin of the client-side MuseLite.UI.Components.Pages.Chat.Chat's private
+    // PersistApprovalRequest (in Chat.Ops.cs) — separate deployables over the /approvals op JSON, no shared
+    // contract. Same {toolName, arguments} wire shape; keep in sync when editing either.
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Performance",
         "CA1812:Avoid uninstantiated internal classes",
@@ -176,5 +189,7 @@ internal static class InvocationEndpoints
     // Result of a persist-approval request. Persisted is false (with a reason) when the grant could not be
     // stored — today only because the tool is on the human-only floor, which can never receive a durable
     // grant. The client treats a non-persisted result as "approve once" and tells the user it was not saved.
+    // Intentionally independent twin of the client-side PersistApprovalResult (in Chat.Ops.cs) — same
+    // {persisted, reason} wire shape, separate deployables; keep in sync when editing either.
     private sealed record PersistApprovalResult(bool Persisted, string? Reason);
 }

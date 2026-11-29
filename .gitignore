@@ -7,11 +7,26 @@
 [Oo]bj/
 .vs/
 
+# nuget-audit machine-local sentinel (zero-trust build gate). Regenerated per machine on a
+# successful audited build; never commit it. The TrustConfig.json / lock files ARE committed.
+.nuget-audit-ok
+
 # Local secrets — never commit (see CLAUDE.md FORBIDDEN FILES)
 appsettings.[Dd]evelopment.json
 *.runsettings
 
-# Reference material (not part of this solution)
-/reference-MAF-dotnet-samples_02-agents_Harness
-/reference-mafclaw/elbruno-mafclaw-bd36a0a
-/.editorconfig
+# Reference material (read-only upstream samples/SDKs; not part of this solution).
+# Generic rule per CLAUDE.md ("reference-*/ dirs are gitignored") — matches any reference-*
+# directory at any level, so newly-pulled reference trees stay out of git automatically.
+# Already-tracked files are unaffected; this only keeps NEW reference dirs untracked.
+# (Talorys analysis docs under cloudflare-Talorys/ are NOT named reference-* and stay tracked.)
+reference-*/
+
+# Visual Studio per-user project files.
+/MuseLite.UI/MuseLite.UI.csproj.user
+/MuseLite/MuseLite.csproj.user
+
+# Local Azurite blob-emulator sandbox: the docker-compose launch config is tracked;
+# only the regenerated emulator state (the mounted data dir) is scratch, not source.
+/azurite-sandbox/azurite-storage/
+/notes to self.txt

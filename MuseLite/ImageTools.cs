@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using MyAssistant.DurableContext;
+using MuseLite.DurableContext;
 
 namespace MuseLite.AgenticUI;
 

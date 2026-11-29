@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using MyAssistant.ApprovalPolicy;
+using MuseLite.ApprovalPolicy;
 
 namespace MuseLite;
 
@@ -42,9 +42,13 @@ internal sealed class EmailTools
 
     private bool IsConfigured { get; }
 
-    // Cached app-only token. Not lock-guarded: this is a single-user assistant with AllowMultipleToolCalls
-    // off, so there is no real concurrency on the tools; the worst a race could cause is a redundant token
-    // fetch, and both tokens would be valid. A 120-second safety margin avoids using a near-expired token.
+    // Cached app-only token. Deliberately NOT lock-guarded. AllowMultipleToolCalls is off, so a single run
+    // never calls these tools in parallel — but this is ONE shared EmailTools instance (built once in
+    // ServerComposition), so two DIFFERENT runs can still hit send concurrently: a chat turn and a scheduled
+    // Routine, or two playground sessions. The resulting race on CachedToken/TokenExpiresAt is benign — the
+    // worst case is two overlapping callers each fetching a token, and both tokens are valid; there is no
+    // torn state that could send with a bad token. A lock would only save the occasional redundant fetch,
+    // which is not worth it here. A 120-second safety margin (below) avoids handing back a near-expired token.
     private string? CachedToken { get; set; }
 
     private DateTimeOffset TokenExpiresAt { get; set; }

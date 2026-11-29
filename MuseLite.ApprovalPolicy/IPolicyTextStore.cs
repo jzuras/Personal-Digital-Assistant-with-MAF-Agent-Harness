@@ -1,4 +1,4 @@
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 /// <summary>
 /// Minimal, framework-agnostic persistence seam for the policy / accountability artifacts — the

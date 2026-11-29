@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace MyAssistant.ApprovalPolicy;
+namespace MuseLite.ApprovalPolicy;
 
 // DESIGN TRIP-WIRE — read before changing what a durable grant is bound to.
 // Two grant kinds exist:

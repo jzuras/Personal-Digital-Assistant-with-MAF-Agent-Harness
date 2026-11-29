@@ -16,13 +16,12 @@
 **/appsettings.*Development*.json
 **/*.runsettings
 
+# Read-only reference sample trees (large) and the local Azurite sandbox
+reference-*/
+azurite-sandbox/
+
 # Projects that are not part of the server image
 MuseLite.UI/
-MyAssistantConsole/
-Harness_Shared_Console/
-Harness_Shared_Console_OpenAI/
-ConsoleReactiveComponents/
-ConsoleReactiveFramework/
 
 # Docs / notes / assets
 *.html

@@ -1,4 +1,4 @@
-# Analyzer overrides for MyAssistant.ApprovalPolicy.
+# Analyzer overrides for MuseLite.ApprovalPolicy.
 # Seeded from the nuget-audit reference baseline, the canonical triaged suppression set. root = false
 # so it inherits any ancestor .editorconfig higher in the directory tree on dev machines;
 # build-critical rules are duplicated here so the public-repo build is self-contained.
@@ -18,6 +18,15 @@ dotnet_diagnostic.CS8933.severity = error
 # S1125: "Remove unnecessary boolean literal" contradicts the `is true`/`is false` pattern style the
 # global config enforces; the cases it would legitimately catch are already build errors via IDE0019.
 dotnet_diagnostic.S1125.severity = none
+
+# S104: file-length gate. Parameterized Sonar rule — INACTIVE by default (AnalysisMode=All governs the
+# CA rules only). This severity line is the on-switch; the threshold is set in the repo-root SonarLint.xml
+# (referenced as an AdditionalFile via the repo-root Directory.Build.props) to 300 lines of code per file.
+dotnet_diagnostic.S104.severity = error
+
+# S138: method-length gate. Same activation mechanics as S104 above; runs at the default 80 lines per
+# method (no SonarLint.xml override for it).
+dotnet_diagnostic.S138.severity = error
 
 # Project-level glob: obj/ is directly under this .editorconfig, so NO leading **/ (that root-level form
 # silently fails to match here). Mark SDK-generated files (AssemblyInfo, GlobalUsings, etc.) as generated

@@ -246,6 +246,43 @@
     -webkit-backdrop-filter: blur(8px);
 }
 
+/* "Stop" control shown above the input while a response is streaming */
+.stop-response {
+    display: block;
+    margin: 0 auto 0.6rem;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: #8a3a3a;
+    background: rgba(255, 255, 255, 0.85);
+    border: 1.5px solid rgba(178, 58, 58, 0.4);
+    border-radius: 9999px;
+    padding: 0.35rem 1.1rem;
+    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+    .stop-response:hover {
+        background: rgba(255, 255, 255, 0.97);
+        border-color: #b23a3a;
+        box-shadow: 0 2px 8px rgba(178, 58, 58, 0.14);
+    }
+
+/* Disabled "Stop" — the dismiss-Stop is blocked (alongside the approval buttons) while a reset is being
+   confirmed or archived. Without this the button kept cursor:pointer and its hover, reading as clickable
+   even though the handler is gated. .stop-response:disabled (0,2,0) outranks the base .stop-response
+   (0,1,0); :disabled:hover (0,3,0) neutralises .stop-response:hover (0,2,0), restoring the base fill. */
+.stop-response:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+    .stop-response:disabled:hover {
+        background: rgba(255, 255, 255, 0.85);
+        border-color: rgba(178, 58, 58, 0.4);
+        box-shadow: none;
+    }
+
 /* Human-in-the-loop approval prompt for a gated server tool */
 .approval-panel {
     position: sticky;

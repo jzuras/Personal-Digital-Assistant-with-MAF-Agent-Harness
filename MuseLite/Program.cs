@@ -18,46 +18,10 @@ internal static class Program
     {
         var builder = WebApplication.CreateBuilder(args);
 
-        // Load configuration from Azure App Configuration (it overrides local appsettings.json because the
-        // other providers are added first by CreateBuilder()). Two ways to connect:
-        //   - a connection string (local dev; its presence/absence is the on/off switch for App Config), or
-        //   - an endpoint URI authenticated with the running identity via DefaultAzureCredential (keyless:
-        //     a managed/agent identity when hosted, your dev identity when running locally). The identity
-        //     must hold the "App Configuration Data Reader" data-plane role on the store.
-        // If neither is set, App Configuration is skipped and only local appsettings.json is used.
-        var connectionString = builder.Configuration.GetConnectionString("AppConfig");
-        var endpoint = builder.Configuration["AppConfig:Endpoint"];
-        // Startup timing: the ConfigurationManager loads the App Configuration source eagerly inside this
-        // block, so the stopwatch captures the real network/auth cost. Logged after Build() (first point a
-        // logger exists) to surface the App Configuration startup cost.
-        var appConfigStopwatch = Stopwatch.StartNew();
-        if (string.IsNullOrEmpty(connectionString) is false || string.IsNullOrEmpty(endpoint) is false)
-        {
-            builder.Configuration.AddAzureAppConfiguration(options =>
-            {
-                if (string.IsNullOrEmpty(connectionString) is false)
-                {
-                    options.Connect(connectionString);
-                }
-                else if (string.IsNullOrEmpty(endpoint) is false)
-                {
-                    options.Connect(new Uri(endpoint), new DefaultAzureCredential());
-                }
-
-                // Load all keys that start with "MuseLite:"
-                options.Select("MuseLite:*")
-                       // Configure to reload configuration if the registered sentinel key is modified.
-                       .ConfigureRefresh(refreshOptions =>
-                            refreshOptions.Register("MuseLite:Settings:Sentinel", refreshAll: true));
-
-                options.UseFeatureFlags(featureFlagOptions =>
-                {
-                    featureFlagOptions.Select("MuseLite:*");
-                });
-            });
-        }
-
-        appConfigStopwatch.Stop();
+        // Load Azure App Configuration (see LoadAppConfiguration for the two connection modes and why it is
+        // skipped when neither is set). The returned stopwatch captures the eager load cost and is logged
+        // after Build() below — the first point a logger exists.
+        Stopwatch appConfigStopwatch = LoadAppConfiguration(builder);
 
 
         // AgenticUI from dojo
@@ -96,6 +60,72 @@ internal static class Program
             appConfigStopwatch.ElapsedMilliseconds);
 #pragma warning restore CA1848, CA1873
 
+        // Request pipeline + endpoint mounts. ORDER IS LOAD-BEARING (warm-up -> client-op dispatch -> payload
+        // adapter -> explicit UseRouting -> AG-UI mount); the rationale for each step, and especially why
+        // UseRouting must follow the adapter, lives in ConfigureRequestPipeline.
+        ConfigureRequestPipeline(app, server, jsonOptions);
+
+        await app.RunAsync();
+    }
+
+    /// <summary>
+    /// Loads Azure App Configuration into the builder (it overrides local appsettings.json because the other
+    /// providers are added first by CreateBuilder()). Two ways to connect: a connection string (local dev; its
+    /// presence/absence is the on/off switch for App Config), or an endpoint URI authenticated with the running
+    /// identity via DefaultAzureCredential (keyless: a managed/agent identity when hosted, your dev identity
+    /// when running locally — the identity must hold the "App Configuration Data Reader" data-plane role on the
+    /// store). If neither is set, App Configuration is skipped and only local appsettings.json is used.
+    /// </summary>
+    /// <param name="builder">The web application builder whose configuration is augmented.</param>
+    /// <returns>
+    /// A stopped stopwatch capturing the eager App Configuration load cost. The ConfigurationManager loads the
+    /// source eagerly inside this method, so the elapsed time is the real network/auth cost; it is returned so
+    /// the caller can log it after Build(), the first point a logger exists.
+    /// </returns>
+    private static Stopwatch LoadAppConfiguration(WebApplicationBuilder builder)
+    {
+        var connectionString = builder.Configuration.GetConnectionString("AppConfig");
+        var endpoint = builder.Configuration["AppConfig:Endpoint"];
+        var appConfigStopwatch = Stopwatch.StartNew();
+        if (string.IsNullOrEmpty(connectionString) is false || string.IsNullOrEmpty(endpoint) is false)
+        {
+            builder.Configuration.AddAzureAppConfiguration(options =>
+            {
+                if (string.IsNullOrEmpty(connectionString) is false)
+                {
+                    options.Connect(connectionString);
+                }
+                else if (string.IsNullOrEmpty(endpoint) is false)
+                {
+                    options.Connect(new Uri(endpoint), new DefaultAzureCredential());
+                }
+
+                // Load all keys that start with "MuseLite:"
+                options.Select("MuseLite:*")
+                       // Configure to reload configuration if the registered sentinel key is modified.
+                       .ConfigureRefresh(refreshOptions =>
+                            refreshOptions.Register("MuseLite:Settings:Sentinel", refreshAll: true));
+
+                options.UseFeatureFlags(featureFlagOptions =>
+                {
+                    featureFlagOptions.Select("MuseLite:*");
+                });
+            });
+        }
+
+        appConfigStopwatch.Stop();
+        return appConfigStopwatch;
+    }
+
+    /// <summary>
+    /// Wires the request pipeline and endpoint mounts. The order here is load-bearing — see the UseRouting
+    /// comment for why the explicit routing call must follow the payload adapter.
+    /// </summary>
+    /// <param name="app">The built web application.</param>
+    /// <param name="server">The composed assistant server (agent + durable stores).</param>
+    /// <param name="jsonOptions">The serializer options used by the client state-operation dispatch.</param>
+    private static void ConfigureRequestPipeline(WebApplication app, AssistantServer server, JsonSerializerOptions jsonOptions)
+    {
         app.UseCors();
 
         // Warm-up short-circuit — answered here, BEFORE the AG-UI handler, so it never reaches the model or
@@ -206,8 +236,6 @@ internal static class Program
         // Platform readiness probe (GET /readiness). The custom durable operations are served by the
         // x-client-op dispatch middleware above, not by mapped routes. See InvocationEndpoints.
         app.MapReadinessProbe();
-
-        await app.RunAsync();
     }
 
     /// <summary>

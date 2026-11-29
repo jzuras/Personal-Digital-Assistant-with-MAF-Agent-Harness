@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Parameter overrides for SonarAnalyzer.CSharp rules whose thresholds cannot be set from .editorconfig
+  (which controls severity only). The repo-root Directory.Build.props references this file as an
+  <AdditionalFiles> item (applied to every project) so the analyzer picks it up; the matching severity
+  (on-switch) lives in each project's .editorconfig.
+
+  S104: maximum lines of code per file. Default is 1000 (a far-outlier backstop); lowered here to 300
+  so the rule applies real design pressure instead of only catching egregiously large files.
+-->
+<AnalysisInput>
+  <Rules>
+    <Rule>
+      <Key>S104</Key>
+      <Parameters>
+        <Parameter>
+          <Key>maximumFileLocThreshold</Key>
+          <Value>300</Value>
+        </Parameter>
+      </Parameters>
+    </Rule>
+  </Rules>
+</AnalysisInput>

@@ -51,6 +51,22 @@ else if (Message.Role == ChatRole.Assistant)
     {
         <ImageGallery Images="@imageResult.Images" />
     }
+
+    if (Message.AdditionalProperties?.TryGetValue(Chat.StoppedPartialPropertyKey, out var stoppedObj) == true
+        && stoppedObj is StopReason stopReason)
+    {
+        <div class="stopped-partial-notice">
+            <span class="stopped-partial-icon">&#9632;</span> @StoppedNoticeText(stopReason, Message.Text is { Length: > 0 })
+        </div>
+    }
+
+    if (Message.AdditionalProperties?.TryGetValue(Chat.ApprovalStoppedPropertyKey, out var approvalStoppedObj) == true
+        && approvalStoppedObj is true)
+    {
+        <div class="stopped-partial-notice">
+            <span class="stopped-partial-icon">&#9632;</span> Stopped — the pending request was dismissed and not run
+        </div>
+    }
 }
 
 @code {
@@ -74,4 +90,13 @@ else if (Message.Role == ChatRole.Assistant)
             subscriber.StateHasChanged();
         }
     }
+
+    private static string StoppedNoticeText(StopReason reason, bool hasPartial) => (reason, hasPartial) switch
+    {
+        (StopReason.UserStopped, true) => "Stopped — this partial reply will be saved with your next completed message",
+        (StopReason.UserStopped, false) => "Stopped — no reply had started yet",
+        (StopReason.TimedOut, true) => "Timed out — the response stalled and was stopped automatically; this partial reply will be saved with your next completed message",
+        (StopReason.TimedOut, false) => "Timed out — the agent didn't respond, so this turn was stopped automatically",
+        _ => "Stopped",
+    };
 }

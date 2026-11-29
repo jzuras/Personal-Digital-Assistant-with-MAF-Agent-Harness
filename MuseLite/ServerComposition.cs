@@ -3,8 +3,8 @@ using Microsoft.Agents.AI.Compaction;
 using Microsoft.Agents.AI.Hosting;
 using Microsoft.Extensions.AI;
 using MuseLite.AgenticUI;
-using MyAssistant.ApprovalPolicy;
-using MyAssistant.DurableContext;
+using MuseLite.ApprovalPolicy;
+using MuseLite.DurableContext;
 using System.Text.Json;
 
 namespace MuseLite;
@@ -208,51 +208,7 @@ internal static class ServerComposition
             ToolApprovalAgentOptions = new ToolApprovalAgentOptions
             {
                 MaxAutoApprovalIterations = 40,
-                AutoApprovalRules =
-                [
-                    FileAccessProvider.ReadOnlyToolsAutoApprovalRule,
-                    async ctx =>
-                    {
-                        FunctionCallContent call = ctx.FunctionCallContent;
-                        if (humanOnlyPolicy.IsPersistable(call.Name) is false)
-                        {
-                            return false;
-                        }
-
-                        return await approvalStore.IsApprovedAsync(call.Name, call.Arguments).ConfigureAwait(false);
-                    },
-
-                    // send_self_email is structurally owner-only (recipient fixed in code), so it is
-                    // auto-approved outright — no prompt and no stored rule needed. Honor the floor
-                    // defensively: if it were ever added to the human-only set, stop auto-approving it.
-                    // NOTE: this code predicate does not write the approval audit log; because this tool is
-                    // auto-sent, EmailTools itself records every send to working/email-send.log for accountability.
-                    ctx => string.Equals(ctx.FunctionCallContent.Name, "send_self_email", StringComparison.Ordinal) is true
-                        ? new ValueTask<bool>(humanOnlyPolicy.IsPersistable("send_self_email"))
-                        : new ValueTask<bool>(false),
-
-                    // Scheduled (unattended) task runs rewrite their own task files under tasks/ in the
-                    // working store, with no human present to answer an approval prompt. Auto-approve the
-                    // write-family file_access tools (write / replace / replace_lines — NOT delete) when the
-                    // target is under tasks/, honoring the human-only floor defensively, and record each in
-                    // the approval audit log — that log is the accountability trail for these unattended
-                    // task-file mutations. Read-only file tools are already auto-approved above.
-                    async ctx =>
-                    {
-                        FunctionCallContent taskCall = ctx.FunctionCallContent;
-                        if (TaskDirectoryPolicy.IsTaskDirectoryWrite(taskCall) is false
-                            || humanOnlyPolicy.IsPersistable(taskCall.Name) is false)
-                        {
-                            return false;
-                        }
-
-                        await approvalAuditLog.RecordAutoApprovalAsync(
-                            taskCall.Name,
-                            ArgCanonicalizer.Canonicalize(taskCall.Arguments),
-                            DateTimeOffset.UtcNow).ConfigureAwait(false);
-                        return true;
-                    },
-                ],
+                AutoApprovalRules = BuildAutoApprovalRules(humanOnlyPolicy, approvalStore, approvalAuditLog),
             },
 
             // Approval-response binding: LEFT AT THE FRAMEWORK DEFAULT (ON). Background: interactive
@@ -279,65 +235,7 @@ internal static class ServerComposition
                 // above). Set here directly so dropping MaxOutputTokens doesn't silently uncap output.
                 MaxOutputTokens = DefaultMaxOutputTokens,
 
-                // Example gated tool: record_note is a no-side-effect example wired through
-                // ApprovalRequiredAIFunction (the gating marker) to demonstrate the
-                // interactive-approval + durable auto-approval flow. Replace with real gated actions as
-                // they are added.
-                //
-                // create_plan / update_plan_step are the agentic-UI demo tools: the model calls them to
-                // build and advance the client's live "Task Progress" checklist. They are UN-GATED — they
-                // have no side effects and only drive display state, so interrupting them for approval would
-                // break the demo. The data they return IS the UI state (create_plan = a full snapshot,
-                // update_plan_step = an incremental JSON Patch delta); AgenticUIAgent surfaces it to the
-                // client. jsonOptions carries the serializer context that knows Plan/Step/StepStatus/
-                // JsonPatchOperation.
-                Tools =
-                [
-                    new ApprovalRequiredAIFunction(AIFunctionFactory.Create(
-                        (string note) => $"Recorded: {note}",
-                        "record_note",
-                        "Records a short note for the user. Requires approval.")),
-
-                    // Two email tools, both real app-only Microsoft Graph sends (see EmailTools). The recipient
-                    // split is what carries the security model.
-                    //
-                    // send_email(to, subject, body): sends to an ARBITRARY recipient. On the human-only floor
-                    // (see humanOnlyPolicy above), so it can never be auto-approved or remembered — it prompts
-                    // for a fresh human decision on every send.
-                    new ApprovalRequiredAIFunction(AIFunctionFactory.Create(
-                        (string to, string subject, string body, CancellationToken cancellationToken)
-                            => emailTools.SendEmailAsync(to, subject, body, cancellationToken),
-                        "send_email",
-                        "Sends an email to any recipient (recipient, subject, body). Requires approval every time.")),
-
-                    // send_self_email(subject, body): sends ONLY to the owner. The recipient is fixed from
-                    // configuration (Email:SenderAddress) inside EmailTools, so it is NOT a model-visible
-                    // argument — the model supplies only subject and body and the tool is structurally
-                    // incapable of emailing anyone else. Auto-approved (see AutoApprovalRules), so it never
-                    // prompts; EmailTools records each send to the send log for accountability.
-                    new ApprovalRequiredAIFunction(AIFunctionFactory.Create(
-                        (string subject, string body, CancellationToken cancellationToken)
-                            => emailTools.SendSelfEmailAsync(subject, body, cancellationToken),
-                        "send_self_email",
-                        "Sends a message to the owner (the user) themselves — a summary, reminder, or notification. Takes no recipient; can only reach the owner.")),
-                    AIFunctionFactory.Create(
-                        AgenticPlanningTools.CreatePlan,
-                        name: "create_plan",
-                        description: "Create a plan with multiple steps.", jsonOptions),
-                    AIFunctionFactory.Create(
-                        AgenticPlanningTools.UpdatePlanStepAsync,
-                        name: "update_plan_step",
-                        description: "Update a step in the plan with new description or status.", jsonOptions),
-
-                    // show_images: un-gated. The model calls it with image URLs it found (e.g. via
-                    // web search) and the client renders a gallery attached to the answer. The returned
-                    // object IS the UI content (an "images" array), which the client detects by shape.
-                    AIFunctionFactory.Create(
-                        ImageTools.ShowImages,
-                        name: "show_images",
-                        description: "Show one or more images to the user inline, alongside your text answer.",
-                        jsonOptions),
-                ],
+                Tools = BuildAgentTools(emailTools, jsonOptions),
 
                 Reasoning = new() { Effort = ReasoningEffort.Medium },
             },
@@ -373,7 +271,7 @@ internal static class ServerComposition
         // stateful, server-side-history provider (store=true, holding history behind a
         // previous_response_id / conversationId pointer) is ever wired. If that happens, BUILD it
         // (DelegatingAIAgent overriding RunCoreStreamingAsync, advance-first, reusing
-        // MyAssistant.DurableContext.SessionRecovery) and compose it here — and note the difficulty a
+        // MuseLite.DurableContext.SessionRecovery) and compose it here — and note the difficulty a
         // reflection probe found: the stale pointer is ChatClientAgentSession.ConversationId (internal
         // setter, not in StateBag) and the AG-UI host saves its own session by reference, so the repair
         // needs reflection into preview internals to persist cross-turn.
@@ -388,5 +286,135 @@ internal static class ServerComposition
             durableSessionStore,
             approvalStore,
             humanOnlyPolicy);
+    }
+
+    /// <summary>
+    /// Builds the ordered auto-approval predicate chain for the harness tool-approval engine: a gated call is
+    /// auto-approved if any predicate returns <see langword="true"/>, otherwise it prompts.
+    /// </summary>
+    /// <param name="humanOnlyPolicy">The shared human-only floor; a floored tool is never auto-approved.</param>
+    /// <param name="approvalStore">The durable approval-rule store (exact-canonical-args matching).</param>
+    /// <param name="approvalAuditLog">The audit log for recording unattended task-file auto-approvals.</param>
+    /// <returns>The auto-approval predicate chain.</returns>
+    private static IEnumerable<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> BuildAutoApprovalRules(
+        HumanOnlyPolicy humanOnlyPolicy,
+        ApprovalRuleStore approvalStore,
+        ApprovalAuditLog approvalAuditLog)
+    {
+        return
+        [
+            FileAccessProvider.ReadOnlyToolsAutoApprovalRule,
+            async ctx =>
+            {
+                FunctionCallContent call = ctx.FunctionCallContent;
+                if (humanOnlyPolicy.IsPersistable(call.Name) is false)
+                {
+                    return false;
+                }
+
+                return await approvalStore.IsApprovedAsync(call.Name, call.Arguments).ConfigureAwait(false);
+            },
+
+            // send_self_email is structurally owner-only (recipient fixed in code), so it is
+            // auto-approved outright — no prompt and no stored rule needed. Honor the floor
+            // defensively: if it were ever added to the human-only set, stop auto-approving it.
+            // NOTE: this code predicate does not write the approval audit log; because this tool is
+            // auto-sent, EmailTools itself records every send to working/email-send.log for accountability.
+            ctx => string.Equals(ctx.FunctionCallContent.Name, "send_self_email", StringComparison.Ordinal) is true
+                ? new ValueTask<bool>(humanOnlyPolicy.IsPersistable("send_self_email"))
+                : new ValueTask<bool>(false),
+
+            // Scheduled (unattended) task runs rewrite their own task files under tasks/ in the
+            // working store, with no human present to answer an approval prompt. Auto-approve the
+            // write-family file_access tools (write / replace / replace_lines — NOT delete) when the
+            // target is under tasks/, honoring the human-only floor defensively, and record each in
+            // the approval audit log — that log is the accountability trail for these unattended
+            // task-file mutations. Read-only file tools are already auto-approved above.
+            async ctx =>
+            {
+                FunctionCallContent taskCall = ctx.FunctionCallContent;
+                if (TaskDirectoryPolicy.IsTaskDirectoryWrite(taskCall) is false
+                    || humanOnlyPolicy.IsPersistable(taskCall.Name) is false)
+                {
+                    return false;
+                }
+
+                await approvalAuditLog.RecordAutoApprovalAsync(
+                    taskCall.Name,
+                    ArgCanonicalizer.Canonicalize(taskCall.Arguments),
+                    DateTimeOffset.UtcNow).ConfigureAwait(false);
+                return true;
+            },
+        ];
+    }
+
+    /// <summary>
+    /// Builds the agent's tool list: the gated example tool, the two email tools (the recipient split carries
+    /// the security model), and the un-gated agentic-UI display tools.
+    /// </summary>
+    /// <param name="emailTools">The outbound-email sender backing send_email / send_self_email.</param>
+    /// <param name="jsonOptions">The serializer options carrying the agentic-UI serializer context.</param>
+    /// <returns>The agent's tool list.</returns>
+    private static IList<AITool> BuildAgentTools(EmailTools emailTools, JsonSerializerOptions jsonOptions)
+    {
+        return
+        [
+            // Example gated tool: record_note is a no-side-effect example wired through
+            // ApprovalRequiredAIFunction (the gating marker) to demonstrate the
+            // interactive-approval + durable auto-approval flow. Replace with real gated actions as
+            // they are added.
+            new ApprovalRequiredAIFunction(AIFunctionFactory.Create(
+                (string note) => $"Recorded: {note}",
+                "record_note",
+                "Records a short note for the user. Requires approval.")),
+
+            // Two email tools, both real app-only Microsoft Graph sends (see EmailTools). The recipient
+            // split is what carries the security model.
+            //
+            // send_email(to, subject, body): sends to an ARBITRARY recipient. On the human-only floor,
+            // so it can never be auto-approved or remembered — it prompts for a fresh human decision on
+            // every send.
+            new ApprovalRequiredAIFunction(AIFunctionFactory.Create(
+                (string to, string subject, string body, CancellationToken cancellationToken)
+                    => emailTools.SendEmailAsync(to, subject, body, cancellationToken),
+                "send_email",
+                "Sends an email to any recipient (recipient, subject, body). Requires approval every time.")),
+
+            // send_self_email(subject, body): sends ONLY to the owner. The recipient is fixed from
+            // configuration (Email:SenderAddress) inside EmailTools, so it is NOT a model-visible
+            // argument — the model supplies only subject and body and the tool is structurally
+            // incapable of emailing anyone else. Auto-approved (see BuildAutoApprovalRules), so it never
+            // prompts; EmailTools records each send to the send log for accountability.
+            new ApprovalRequiredAIFunction(AIFunctionFactory.Create(
+                (string subject, string body, CancellationToken cancellationToken)
+                    => emailTools.SendSelfEmailAsync(subject, body, cancellationToken),
+                "send_self_email",
+                "Sends a message to the owner (the user) themselves — a summary, reminder, or notification. Takes no recipient; can only reach the owner.")),
+
+            // create_plan / update_plan_step are the agentic-UI demo tools: the model calls them to
+            // build and advance the client's live "Task Progress" checklist. They are UN-GATED — they
+            // have no side effects and only drive display state, so interrupting them for approval would
+            // break the demo. The data they return IS the UI state (create_plan = a full snapshot,
+            // update_plan_step = an incremental JSON Patch delta); AgenticUIAgent surfaces it to the
+            // client. jsonOptions carries the serializer context that knows Plan/Step/StepStatus/
+            // JsonPatchOperation.
+            AIFunctionFactory.Create(
+                AgenticPlanningTools.CreatePlan,
+                name: "create_plan",
+                description: "Create a plan with multiple steps.", jsonOptions),
+            AIFunctionFactory.Create(
+                AgenticPlanningTools.UpdatePlanStepAsync,
+                name: "update_plan_step",
+                description: "Update a step in the plan with new description or status.", jsonOptions),
+
+            // show_images: un-gated. The model calls it with image URLs it found (e.g. via
+            // web search) and the client renders a gallery attached to the answer. The returned
+            // object IS the UI content (an "images" array), which the client detects by shape.
+            AIFunctionFactory.Create(
+                ImageTools.ShowImages,
+                name: "show_images",
+                description: "Show one or more images to the user inline, alongside your text answer.",
+                jsonOptions),
+        ];
     }
 }
