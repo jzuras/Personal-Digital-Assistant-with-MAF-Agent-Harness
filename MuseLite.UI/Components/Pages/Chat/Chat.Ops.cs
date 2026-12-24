@@ -6,7 +6,7 @@ namespace MuseLite.UI.Components.Pages.Chat;
 
 // Ops cluster: the custom durable operations the client drives over the x-client-op header — resetting the
 // conversation (archive + clear the local view) and persisting a standing approval grant. Both build their
-// request via CreateAgentOpRequest (Chat.Connection.cs). The reset-gating computed state lives here too.
+// request via CreateAgentOpRequest (Chat.Operations.cs). The reset-gating computed state lives here too.
 public partial class Chat
 {
     /// <summary>
@@ -130,6 +130,12 @@ public partial class Chat
         this.AgentState = null;
         this.Messages.Clear();
         this.StatefulMessageCount = 0;
+
+        // Rotate the conversation id now that the server transcript is archived — this is the point a genuinely
+        // new conversation begins, so its turns form a distinct conversation in the traces. ThreadId is NOT
+        // rotated (see the ConversationId property for why the two are decoupled).
+        this.ConversationId = Guid.NewGuid().ToString();
+
         this.StateHasChanged();
     }
 

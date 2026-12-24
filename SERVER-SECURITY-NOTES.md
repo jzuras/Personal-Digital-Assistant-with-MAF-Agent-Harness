@@ -191,6 +191,38 @@ more than one user must add them:
   instructions (a prompt clause). Once memory is shared, imported, or multi-tenant, that discipline becomes
   load-bearing against memory-poisoning (a documented 2026 attack class, incl. the SpAIware ChatGPT-memory
   exploit): validate/scope imported memory, and never let one principal's memory influence another's agent.
+- **Rate-limiting on owner failure-notifications.** The server emails the owner (a best-effort, app-only
+  Graph `sendMail` to the owner's *own* mailbox) whenever a previously-silent failure occurs: an agent run
+  erroring mid-stream, a scheduled routine run failing, Exa web search unavailable at startup, or a durable
+  snapshot write failing. There is **no de-duplication, rate limit, or backoff** — one email per failure,
+  on every surface. For a single trusted user this is intended: a burst of emails *is* the signal. But it
+  is a **new consequence of the no-auth `/invocations` posture** above — because any reachable caller can
+  trigger a run, a caller who repeatedly drives a failing run (a tight loop of malformed payloads, or a
+  persistently-failing dependency being retried) produces **unbounded** outbound mail: mailbox flooding,
+  Graph send cost, and risk of Exchange Online outbound-throttling flagging the sender account — a
+  self-inflicted DoS / cost vector. A sustained Exa outage can likewise resend the startup "web search
+  unavailable" notice on every cold-start wake. **Single-user, non-exposed: fine. Multi-user or
+  internet-exposed: add a notification throttle** — suppress duplicate subjects within a window, cap sends
+  per hour, and/or a circuit-breaker that backs off on repeated identical failures — gated by the same
+  authentication that protects `/invocations`. *(The notifications are built; the throttle is not —
+  consciously deferred for single-user. First recorded here 2026-12-10.)*
+- **Client-supplied `gen_ai.conversation.id` telemetry tag — bounded, but not authenticated.** The
+  multi-turn-eval feature stamps `gen_ai.conversation.id` onto every exported gen_ai span from a value the
+  client supplies in the AG-UI `RunAgentInput.ForwardedProperties` (`{"conversationId": "..."}`). The
+  first-party UI only ever sends a server-minted GUID that rotates per conversation, but `ForwardedProperties`
+  is a generic wire-format pass-through and `/invocations` is unauthenticated, so any reachable caller can set
+  it to an arbitrary string. The server now **bounds** the value before stamping it — a length cap (200 chars)
+  and an opaque-id character set (alphanumerics plus `- _ : .`), rejecting anything else to the thread-id
+  fallback — which closes the oversized-value ingestion vector and any control-character/forging-into-logs
+  concern. This is **not** an access-control issue (conversation-content capture and the no-auth
+  `/invocations` posture are already accepted single-user trade-offs above). The **residual multi-user
+  consideration** is that the bound is not *authenticated*: a caller can still send any well-formed id within
+  the cap, so the eval grouping is not tied to an authenticated principal and one caller could deliberately
+  reuse another's id to pollute grouping (a data-integrity nuisance, not a data exposure). **Single-user,
+  non-exposed: fine. Multi-user or internet-exposed: additionally gate/scope the id behind the same
+  authentication that protects `/invocations`**, so grouping maps to a principal rather than to an unauthenticated
+  client-chosen string. *(The length/charset bound is built; principal-scoping is not — consciously deferred
+  for single-user. First recorded here 2026-12-17.)*
 
 These are **flags, not implementations** — none is built, because the target is single-user. They are
 recorded so the trade-offs are explicit for anyone taking this design multi-user.

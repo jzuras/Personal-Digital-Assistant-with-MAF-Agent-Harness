@@ -1,0 +1,45 @@
+# Analyzer overrides for MuseLite.RoutineClient.
+# Seeded from the MuseLite server app's .editorconfig (the nuget-audit reference baseline). root = false so
+# it inherits any ancestor .editorconfig higher in the tree on dev machines; build-critical rules are
+# duplicated here so the public-repo build is self-contained.
+#
+# This is a console CLI app, so the app-oriented suppressions apply (CA2007; CS1591; non-localized output).
+root = false
+
+[*.cs]
+# Remove unnecessary using directives (needs GenerateDocumentationFile=true, set via the repo-root props).
+dotnet_diagnostic.IDE0005.severity = error
+
+# Duplicate-using detection — belt-and-suspenders alongside IDE0005.
+dotnet_diagnostic.CS8933.severity = error
+
+# S1125: "Remove unnecessary boolean literal" contradicts the `is true`/`is false` pattern style the global
+# config enforces.
+dotnet_diagnostic.S1125.severity = none
+
+# S104 / S138: file- and method-length gates (activated here; thresholds from the repo-root SonarLint.xml
+# and Sonar defaults).
+dotnet_diagnostic.S104.severity = error
+dotnet_diagnostic.S138.severity = error
+
+# CA2007: ConfigureAwait(false) not required — a console app has no synchronization context to capture.
+dotnet_diagnostic.CA2007.severity = none
+
+# CS1591: an application entry point does not require public XML docs (GenerateDocumentationFile is on only
+# to activate IDE0005 at build time; members here are documented regardless).
+dotnet_diagnostic.CS1591.severity = none
+
+# CA1303 / CA1305: this CLI's console output is not localized and uses invariant formatting; do not demand
+# resource tables or an explicit IFormatProvider for diagnostic literals.
+dotnet_diagnostic.CA1303.severity = none
+dotnet_diagnostic.CA1305.severity = none
+
+# S1075: the local-dev fallback base URL (http://localhost:5152) and the relative sibling-project path
+# (../MuseLite.UI) are intentional defaults, not environment-specific addresses to externalize.
+dotnet_diagnostic.S1075.severity = none
+
+# Project-level glob: obj/ is directly under this .editorconfig, so NO leading **/. Mark SDK-generated files
+# as generated so analyzers skip them, and silence the CS8933 their implicit usings trip.
+[obj/**/*.cs]
+generated_code = true
+dotnet_diagnostic.CS8933.severity = none

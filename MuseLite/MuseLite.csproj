@@ -18,6 +18,10 @@
     <PackageReference Include="Microsoft.Agents.AI.Hosting.AGUI.AspNetCore" />
     <PackageReference Include="Microsoft.Agents.AI.Hosting.OpenAI" />
     <PackageReference Include="Microsoft.Agents.AI.Harness" />
+    <!-- MCP client for the Exa hosted web-search tools (see ExaMcpTools). -->
+    <PackageReference Include="ModelContextProtocol.Core" />
+    <!-- OpenTelemetry export to Azure Monitor / Application Insights (see Program.ConfigureOpenTelemetry). -->
+    <PackageReference Include="Microsoft.OpenTelemetry" />
   </ItemGroup>
 
   <ItemGroup>

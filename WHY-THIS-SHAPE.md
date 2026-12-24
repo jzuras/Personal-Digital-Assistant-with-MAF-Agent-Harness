@@ -97,6 +97,14 @@ is genuinely *ours* (a self-contained snapshot on our storage) rather than leani
 provider's server-side retention — which also retired a whole class of "the provider forgot my
 conversation" failures.
 
+A second instance of the very same collision surfaced later, in **observability**: the framework's
+GenAI telemetry reads the multi-turn-eval id (`gen_ai.conversation.id`) from exactly one field —
+`ChatOptions.ConversationId` — which on the Azure Responses provider *is* `previous_response_id`, so
+under `store=false` it must stay empty (setting it fails the request). Our durable-context choice thus
+collides with the framework's telemetry default: we populate the eval id with a span enricher on our
+own spans instead, and on a Foundry hosted agent that makes the duplicate gen_ai spans **load-bearing**
+— only our spans can carry the id; the platform's own spans cannot be tagged.
+
 → Deep dive: **`DURABLE-CONTEXT-NOTES.md`**.
 
 ## Fight 2 — durable permissions (making "standing" mean forever)

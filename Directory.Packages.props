@@ -25,6 +25,13 @@
     <PackageVersion Include="AGUI.Client" Version="1.0.1" />
   </ItemGroup>
 
+  <!-- Model Context Protocol C# SDK (client only) — backs the Exa hosted web-search MCP tools.
+       Pinned one patch behind latest (2.4.1, published within the nuget-audit recency window) to a
+       stable release that clears the 14-day gate; same client/transport API surface. -->
+  <ItemGroup>
+    <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.0" />
+  </ItemGroup>
+
   <!-- Azure SDK. -->
   <ItemGroup>
     <PackageVersion Include="Azure.AI.Projects" Version="3.0.0-beta.6" />
@@ -35,8 +42,17 @@
   <!-- Microsoft.Extensions. -->
   <ItemGroup>
     <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.0" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.3" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.12" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.AzureAppConfiguration" Version="8.6.1" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.12" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="10.0.12" />
+  </ItemGroup>
+
+  <!-- OpenTelemetry — Microsoft OpenTelemetry distro: exports the harness's gen_ai spans, token-usage
+       metrics and ILogger logs to Azure Monitor / Application Insights. Pulls the OpenTelemetry SDK
+       (and the Azure Monitor exporter) transitively. -->
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.OpenTelemetry" Version="1.2.0" />
   </ItemGroup>
 
 </Project>

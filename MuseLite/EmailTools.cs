@@ -19,6 +19,12 @@ namespace MuseLite;
 /// <c>send_self_email</c> is auto-approved by a code predicate that does not write the approval audit
 /// log — so the tool itself provides the accountability trail for auto-sent mail.
 /// </para>
+/// <para>
+/// Beyond the two model-facing tools, this type is also the owner-notification hub for infrastructure
+/// failure paths: <see cref="TryNotifyOwnerAsync"/> (a best-effort, never-throwing self-email) and
+/// <see cref="DescribeError"/> (formats an exception for a notification body). Those are NOT model tools
+/// and are invoked directly by failure handlers across the server.
+/// </para>
 /// </summary>
 internal sealed class EmailTools
 {
@@ -87,6 +93,14 @@ internal sealed class EmailTools
     /// <param name="body">The plain-text email body.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A short confirmation (or failure) string the assistant can relay to the user.</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Tool contract: a SEND failure (network, auth, serialization, or an internal "
+            + "timeout) is recorded to email-send.log and returned as a failure string, never thrown. A "
+            + "cancellation of the caller's token (a user Stop / host shutdown) is rethrown AFTER auditing so "
+            + "the turn is discarded per the Stop contract; a failure of the audit store itself is "
+            + "intentionally not masked.")]
     public async Task<string> SendEmailAsync(
         [Description("The recipient email address.")] string to,
         [Description("The email subject line.")] string subject,
@@ -106,10 +120,22 @@ internal sealed class EmailTools
                 ? $"Email sent to {to} (subject: '{subject}')."
                 : $"Email was NOT sent to {to}: {detail}";
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex)
         {
-            await this.AppendSendLogAsync("send_email", to, subject, body.Length, false, ex.Message, cancellationToken).ConfigureAwait(false);
-            return $"Email was NOT sent to {to}: network error ({ex.Message}).";
+            // Always record the attempt (CancellationToken.None so the audit line is written even when the
+            // failure IS a timeout/cancellation — the original token would cancel the log write too).
+            await this.AppendSendLogAsync("send_email", to, subject, body.Length, false, ex.Message, CancellationToken.None).ConfigureAwait(false);
+
+            // A cancellation of the CALLER's token is a user Stop / host shutdown: it must propagate so the
+            // turn is discarded (the server-authoritative Stop contract), not be absorbed into a normal tool
+            // result. The notification path's internal 10s timeout trips the same check and is rethrown to its
+            // best-effort handler. Any other failure returns a graceful string.
+            if (cancellationToken.IsCancellationRequested is true)
+            {
+                throw;
+            }
+
+            return $"Email was NOT sent to {to}: {ex.Message}";
         }
     }
 
@@ -121,6 +147,14 @@ internal sealed class EmailTools
     /// <param name="body">The plain-text email body.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A short confirmation (or failure) string the assistant can relay to the user.</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Tool contract: a SEND failure (network, auth, serialization, or an internal "
+            + "timeout) is recorded to email-send.log and returned as a failure string, never thrown. A "
+            + "cancellation of the caller's token (a user Stop / host shutdown) is rethrown AFTER auditing so "
+            + "the turn is discarded per the Stop contract; a failure of the audit store itself is "
+            + "intentionally not masked.")]
     public async Task<string> SendSelfEmailAsync(
         [Description("The email subject line.")] string subject,
         [Description("The plain-text email body.")] string body,
@@ -142,11 +176,100 @@ internal sealed class EmailTools
                 ? $"Email sent to you (subject: '{subject}')."
                 : $"Email was NOT sent to you: {detail}";
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex)
         {
-            await this.AppendSendLogAsync("send_self_email", to, subject, body.Length, false, ex.Message, cancellationToken).ConfigureAwait(false);
-            return $"Email was NOT sent to you: network error ({ex.Message}).";
+            // Always record the attempt (CancellationToken.None so the audit line is written even when the
+            // failure IS a timeout/cancellation — e.g. the notification path's bounded send).
+            await this.AppendSendLogAsync("send_self_email", to, subject, body.Length, false, ex.Message, CancellationToken.None).ConfigureAwait(false);
+
+            // A cancellation of the CALLER's token is a user Stop / host shutdown: it must propagate so the
+            // turn is discarded (the server-authoritative Stop contract), not be absorbed into a normal tool
+            // result. The notification path's internal 10s timeout trips the same check and is rethrown to its
+            // best-effort handler. Any other failure returns a graceful string.
+            if (cancellationToken.IsCancellationRequested is true)
+            {
+                throw;
+            }
+
+            return $"Email was NOT sent to you: {ex.Message}";
         }
+    }
+
+    // MuseLite log EventId ranges (stable — these are Azure Monitor / Application Insights alert keys).
+    // Each subsystem owns its own hundred-block so a newly added id cannot collide across files:
+    //   10xx  Exa web search        (ExaMcpTools)
+    //   11xx  Email / notification  (EmailTools)
+    //   20xx  Agent run / streaming (StreamErrorReportingAgent)
+    //   30xx  Durable snapshot      (NotifyingSnapshotStore)
+    //   40xx  Routine runner        (RoutineRunLauncher)
+    // When adding an id, stay inside the owning block and give it a stable name.
+
+    /// <summary>Stable EventId for a failure to deliver a best-effort owner notification email.</summary>
+    private static EventId OwnerNotifyFailedEventId { get; } = new(1101, "OwnerNotifyFailed");
+
+    /// <summary>Upper bound (seconds) on a best-effort notification send before it is abandoned.</summary>
+    private const int NotifyTimeoutSeconds = 10;
+
+    /// <summary>
+    /// Best-effort infrastructure notification to the owner mailbox — NOT a model tool call. Sends a
+    /// self-email and never throws, so a failure path can call it without masking the failure being
+    /// reported: any send error is logged via <paramref name="logger"/> and swallowed, and a slow send is
+    /// bounded by <see cref="NotifyTimeoutSeconds"/>. No-ops silently when email is not configured.
+    /// </summary>
+    /// <param name="subject">The notification subject line.</param>
+    /// <param name="body">The plain-text notification body.</param>
+    /// <param name="logger">Sink for a notification-delivery failure.</param>
+    /// <returns>A task that completes when the send finishes, the bound elapses, or it is skipped.</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Best-effort notification: ANY failure while sending the notice must be swallowed "
+            + "so it cannot replace or mask the failure being reported by the caller.")]
+    public async Task TryNotifyOwnerAsync(string subject, string body, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(NotifyTimeoutSeconds));
+            _ = await this.SendSelfEmailAsync(subject, body, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+#pragma warning disable CA1848
+            logger.LogError(OwnerNotifyFailedEventId, ex, "Failed to send owner notification email (subject: {Subject}).", subject);
+#pragma warning restore CA1848
+        }
+    }
+
+    /// <summary>
+    /// Formats an exception for an owner notification body: its type, message and (truncated)
+    /// <see cref="object.ToString"/> detail. Sent only to the owner mailbox, so full detail is acceptable.
+    /// </summary>
+    /// <param name="error">The failure to describe.</param>
+    /// <param name="maxChars">Upper bound on the reproduced detail before truncation.</param>
+    /// <returns>The formatted, newline-delimited description.</returns>
+    public static string DescribeError(Exception error, int maxChars = 4_000)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxChars);
+        string detail = error.ToString();
+        if (detail.Length > maxChars)
+        {
+            // Truncate without splitting a UTF-16 surrogate pair: a lone surrogate would make the body
+            // ill-formed UTF-16 and could throw when the email payload is JSON-encoded.
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(detail[cut - 1]) is true)
+            {
+                cut--;
+            }
+
+            detail = string.Concat(detail.AsSpan(0, cut), " ...(truncated)");
+        }
+
+        // The detail is raw, unsanitized machine output — exception text can transitively carry
+        // third-party/web content — so it is labelled as such; it is only ever sent to the owner mailbox.
+        return $"Error type: {error.GetType().FullName}\nMessage: {error.Message}\n\n"
+            + $"Detail (raw, unsanitized machine output):\n{detail}";
     }
 
     /// <summary>

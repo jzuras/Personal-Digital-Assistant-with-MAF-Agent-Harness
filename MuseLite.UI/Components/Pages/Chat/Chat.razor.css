@@ -181,6 +181,14 @@
     box-shadow: 0 4px 16px rgba(160, 130, 0, 0.18);
 }
 
+/* Auth failure is an error state (token couldn't be acquired or was rejected) — a distinct red from
+   the offline yellow, so the user reads it as "fix your sign-in", not "the server is down". */
+.connection-auth-failed {
+    border-color: #d14343;
+    background: #fdecec;
+    box-shadow: 0 4px 16px rgba(170, 40, 40, 0.18);
+}
+
 .connection-detail {
     display: flex;
     flex-direction: column;

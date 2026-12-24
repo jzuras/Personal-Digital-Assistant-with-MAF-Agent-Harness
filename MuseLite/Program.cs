@@ -2,7 +2,8 @@ using Azure.Identity;
 using Microsoft.Agents.AI;
 using Microsoft.Agents.AI.Hosting.AGUI.AspNetCore;
 using Microsoft.Extensions.AI;
-using System.Diagnostics;
+using Microsoft.OpenTelemetry;
+using OpenTelemetry.Trace;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -16,24 +17,32 @@ internal static class Program
 
     public static async Task Main(string[] args)
     {
+        // Opt into GenAI message-content (prompt/response) capture in the exported spans via the
+        // OpenTelemetry GenAI sensitive-data environment variable. This must be set before the host builds
+        // so it is in place before the agent's telemetry wrapper initializes (setting it later has no
+        // effect). Set only as a default — any host/platform-provided value wins, so a deployment can turn
+        // it off by supplying "false". Captured content is what powers the trace "user view" and feeds
+        // evaluation. SINGLE-USER POSTURE: this records conversation content to Application Insights; it is
+        // enabled deliberately and is acceptable only because this is an owner-only assistant.
+        if (Environment.GetEnvironmentVariable("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT") is null)
+        {
+            Environment.SetEnvironmentVariable("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "true");
+        }
+
         var builder = WebApplication.CreateBuilder(args);
 
         // Load Azure App Configuration (see LoadAppConfiguration for the two connection modes and why it is
-        // skipped when neither is set). The returned stopwatch captures the eager load cost and is logged
-        // after Build() below — the first point a logger exists.
-        Stopwatch appConfigStopwatch = LoadAppConfiguration(builder);
-
+        // skipped when neither is set). 
+        Program.LoadAppConfiguration(builder);
 
         // AgenticUI from dojo
         builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.TypeInfoResolverChain.Add(AGUIDojoServerSerializerContext.Default));
-
 
         var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         jsonOptions.TypeInfoResolverChain.Add(AGUIDojoServerSerializerContext.Default);
 
         jsonOptions.TypeInfoResolverChain.Add(new DefaultJsonTypeInfoResolver());
-        var server = ServerComposition.Create(builder, jsonOptions);
-
+        var server = await ServerComposition.CreateAsync(builder, jsonOptions);
 
         builder.Services.AddHttpClient().AddLogging();
 
@@ -46,19 +55,14 @@ internal static class Program
 
         builder.Services.AddAGUIServer();
 
+        // OpenTelemetry -> Azure Monitor / Application Insights (host-neutral, config-gated; see
+        // ConfigureOpenTelemetry). Registered before Build so the exporter and sources are in place.
+        Program.ConfigureOpenTelemetry(builder);
+
         var app = builder.Build();
 
         // Map the agent to OpenAI-compatible /responses endpoints
         app.MapOpenAIResponses(server.Agent);
-
-        // Startup diagnostic for comparing App Configuration load cost across the two apps. CA1848
-        // (LoggerMessage delegates) and CA1873 (expensive-arg evaluation) are over-engineering for a
-        // one-shot startup line whose argument is a trivial property read.
-#pragma warning disable CA1848, CA1873
-        app.Logger.LogInformation(
-            "Azure App Configuration startup block took {ElapsedMs} ms.",
-            appConfigStopwatch.ElapsedMilliseconds);
-#pragma warning restore CA1848, CA1873
 
         // Request pipeline + endpoint mounts. ORDER IS LOAD-BEARING (warm-up -> client-op dispatch -> payload
         // adapter -> explicit UseRouting -> AG-UI mount); the rationale for each step, and especially why
@@ -77,16 +81,10 @@ internal static class Program
     /// store). If neither is set, App Configuration is skipped and only local appsettings.json is used.
     /// </summary>
     /// <param name="builder">The web application builder whose configuration is augmented.</param>
-    /// <returns>
-    /// A stopped stopwatch capturing the eager App Configuration load cost. The ConfigurationManager loads the
-    /// source eagerly inside this method, so the elapsed time is the real network/auth cost; it is returned so
-    /// the caller can log it after Build(), the first point a logger exists.
-    /// </returns>
-    private static Stopwatch LoadAppConfiguration(WebApplicationBuilder builder)
+    private static void LoadAppConfiguration(WebApplicationBuilder builder)
     {
         var connectionString = builder.Configuration.GetConnectionString("AppConfig");
         var endpoint = builder.Configuration["AppConfig:Endpoint"];
-        var appConfigStopwatch = Stopwatch.StartNew();
         if (string.IsNullOrEmpty(connectionString) is false || string.IsNullOrEmpty(endpoint) is false)
         {
             builder.Configuration.AddAzureAppConfiguration(options =>
@@ -112,9 +110,62 @@ internal static class Program
                 });
             });
         }
+    }
 
-        appConfigStopwatch.Stop();
-        return appConfigStopwatch;
+    /// <summary>
+    /// Exports OpenTelemetry to Azure Monitor / Application Insights. Host-neutral and config-gated: wired
+    /// only when APPLICATIONINSIGHTS_CONNECTION_STRING is present (the host sets it), a no-op otherwise, so
+    /// no host-specific code is needed and local runs are unaffected. Logs, metrics and the harness's
+    /// agent/chat gen_ai spans are exported on every host; on a Foundry hosted agent the agent spans are
+    /// consequently exported twice (also by the platform) — a deliberate, load-bearing trade-off (required
+    /// by the conversation.id eval tag), see the inline comment.
+    /// Message-content capture is controlled by the GenAI sensitive-data environment variable set at the
+    /// top of Main.
+    /// </summary>
+    /// <param name="builder">The web application builder whose telemetry pipeline is configured.</param>
+    private static void ConfigureOpenTelemetry(WebApplicationBuilder builder)
+    {
+        if (string.IsNullOrEmpty(builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"]) is true)
+        {
+            return;
+        }
+
+        // Register the harness's gen_ai sources so this process's exporter forwards the agent (invoke_agent)
+        // and chat spans. (Partly belt-and-suspenders: the Microsoft OpenTelemetry distro also auto-captures
+        // these MAF sources.)
+        //
+        // LOAD-BEARING DUPLICATION ON A FOUNDRY HOSTED AGENT: there, the Foundry platform runtime runs its
+        // own OpenTelemetry pipeline (which we do not configure and cannot reach) and ALSO exports these
+        // gen_ai spans (stamped gen_ai.provider.name=microsoft.foundry) to the same Application Insights, so
+        // every agent/chat turn is exported twice — once by the platform, once by this process
+        // (gen_ai.provider.name=openai). It is invisible in the Foundry trace view (which dedupes by
+        // provider); the cost is extra agent-span ingestion on the hosted path only. This dup CANNOT be
+        // filtered away: a span processor sees only OUR pipeline, and OUR copy is the only one carrying the
+        // gen_ai.conversation.id eval tag (set by the processor below) — the platform's untagged copy is the
+        // one we would want to drop, and it is unreachable. So dropping our gen_ai span export would delete
+        // conversation.id on this host, not fix the dup. The dup is therefore kept deliberately: the only way
+        // to remove it is an upstream, supported way to set conversation.id WITHOUT going through
+        // ChatOptions.ConversationId (which is the Responses previous_response_id and 400s under store=false)
+        // — that does not exist in the current libraries. It also CANNOT be dodged by skipping this AddSource:
+        // the distro auto-captures these MAF sources regardless. (App Service has no platform instrumentation,
+        // so there this process is the sole exporter and there is no duplication.)
+        const string agentSource = "Experimental.Microsoft.Agents.AI";
+        const string chatSource = "Experimental.Microsoft.Extensions.AI";
+
+        // The enriching processor stamps gen_ai.conversation.id (parked per-run in an AsyncLocal by
+        // ConversationIdTaggingAgent) onto the two gen_ai sources' spans so a trace backend can group a
+        // conversation's turns for multi-turn evaluation. It is done at the span level rather than via
+        // ChatOptions.ConversationId — see ConversationIdScope for why.
+        builder.Services.AddOpenTelemetry()
+            .WithTracing(tracing => tracing
+                .AddSource(agentSource)
+                .AddSource(chatSource)
+                .AddProcessor(new ConversationIdEnrichingProcessor(agentSource, chatSource)))
+            .WithMetrics(metrics => metrics.AddMeter(agentSource).AddMeter(chatSource));
+
+        // Logs + infrastructure telemetry (ILogger -> Application Insights) export in every host; the Azure
+        // Monitor exporter auto-detects from APPLICATIONINSIGHTS_CONNECTION_STRING.
+        builder.UseMicrosoftOpenTelemetry();
     }
 
     /// <summary>
@@ -173,6 +224,7 @@ internal static class Program
             app.Services.GetRequiredService<IHttpClientFactory>(),
             app.Services.GetRequiredService<IHostApplicationLifetime>(),
             app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(RoutineRunLauncher)),
+            server.EmailTools,
             () => ResolveLoopbackBaseAddress(app.Urls));
         app.Use(async (HttpContext context, RequestDelegate next) =>
         {

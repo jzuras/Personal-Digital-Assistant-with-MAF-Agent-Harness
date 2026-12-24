@@ -30,3 +30,4 @@ reference-*/
 # only the regenerated emulator state (the mounted data dir) is scratch, not source.
 /azurite-sandbox/azurite-storage/
 /notes to self.txt
+/MuseLite/MuseLite.csproj.user

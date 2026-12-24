@@ -42,11 +42,33 @@ internal static class ServerComposition
     /// <param name="builder">The web application builder.</param>
     /// <param name="jsonOptions">The serializer options for the agentic-UI tools.</param>
     /// <returns>The composed <see cref="AssistantServer"/>.</returns>
-    public static AssistantServer Create(WebApplicationBuilder builder, JsonSerializerOptions jsonOptions)
+    public static async Task<AssistantServer> CreateAsync(WebApplicationBuilder builder, JsonSerializerOptions jsonOptions)
     {
         IChatClient chatClient = ChatClientFactory.Create(builder);
 
         string name = "AgenticUIAgent";
+
+        // Stable agent id, surfaced as gen_ai.agent.id on the invoke_agent OpenTelemetry span. The harness
+        // otherwise assigns a fresh GUID per instance, which rotates on every restart and breaks any trace
+        // backend that keys on a fixed id (e.g. an observability registration matching traces by agent id).
+        //
+        // Host-conditional by agent name. Our OpenTelemetry pipeline runs on both hosts, but on the Foundry
+        // hosted agent it runs alongside the platform's own pipeline and exports a SECOND set of gen_ai spans.
+        // Stamping those "muselite-agent" — the id the self-hosted App Service agent registers as its external
+        // observability id — made the hosted duplicate spans match the App Service agent's registration and
+        // surface under it in the portal's traces view. The two portal agents have distinct names ("muselite"
+        // for the hosted agent, "muselite-agent" for the external App Service agent), so each id is aligned to
+        // its own agent's name and the collision is gone. FOUNDRY_AGENT_NAME is injected only inside the hosted
+        // container (empty on App Service), and is readable this early (before Build).
+        //
+        // TRIP-WIRE — this is a BINARY "Foundry hosted or not" test; the else branch IMPLICITLY assumes App
+        // Service. A third host (neither Foundry nor App Service) would fall through to "muselite-agent" and
+        // re-create the exact external-agent collision fixed here. Before adding a third host, turn this into
+        // an explicit per-host branch — App Service's positive signal is a non-empty WEBSITE_SITE_NAME — rather
+        // than a two-way fallthrough.
+        string id = string.IsNullOrWhiteSpace(builder.Configuration["FOUNDRY_AGENT_NAME"]) is false
+            ? "muselite"
+            : "muselite-agent";
 
         // DESIGN TRIP-WIRE — read before adding a new run context or a context-specific toolset.
         // The toolset is handed to the agent here, and it is the SAME toolset for every context. Two
@@ -155,12 +177,21 @@ internal static class ServerComposition
         // invalid_payload. This is the permanent fix. See HostedToolHistoryStrippingChatClient.
         chatClient = new HostedToolHistoryStrippingChatClient(chatClient);
 
+        // Exa web-search tools from Exa's hosted MCP server, replacing the harness's default hosted web
+        // search (disabled below via DisableWebSearch). Created here so the resulting tools can be handed
+        // to BuildAgentTools in ChatOptions.Tools. Fail-soft: if Exa is unreachable at startup this returns
+        // an empty list and the assistant boots without web search rather than crash-looping.
+        IReadOnlyList<AITool> exaWebSearchTools =
+            await ExaMcpTools.CreateAsync(builder.Configuration, diagnosticLoggerFactory, emailTools).ConfigureAwait(false);
+
         // <create_agent>
         // Turn the chat client into a HarnessAgent. AsHarnessAgent pre-configures function invocation,
-        // per-service-call chat history persistence, TodoProvider, AgentModeProvider, and web search.
+        // per-service-call chat history persistence, TodoProvider, and AgentModeProvider. Its default
+        // hosted web search is turned OFF below (DisableWebSearch) and replaced with the Exa MCP tools.
         // We add the assistant's instructions and tools (see ChatOptions below).
         AIAgent baseAgent = chatClient.AsHarnessAgent(new HarnessAgentOptions
         {
+            Id = id,
             Name = name,
 
             // Durable, inspectable memory via the file_access tools in working/
@@ -183,6 +214,16 @@ internal static class ServerComposition
             // on both models (OpenRouter: contributes to the retry loop; Azure: injects plan-mode text and
             // skips the action). Unused + problematic => disabled unconditionally.
             DisableAgentModeProvider = true,
+
+            // Hosted web search OFF. The harness's default HostedWebSearchTool is a marker executed by
+            // whichever Responses endpoint serves the call — on Azure/Foundry that is Grounding with Bing,
+            // billed separately per search (the "MS Bing Services" line on the Azure bill). It is replaced
+            // by Exa's hosted MCP tools (exaWebSearchTools above), which are ordinary function tools billed
+            // to Exa (keyless free tier by default), so no Bing charge on either provider. The toggle is
+            // global (drops the hosted tool for BOTH providers); it strips no system-prompt text (the
+            // marker has no prose), so AssistantInstructions' own "use web search" wording still applies to
+            // the Exa tools.
+            DisableWebSearch = true,
 
             // Context-window compaction wired as the InMemoryChatHistoryProvider's IChatReducer: ONE history
             // mechanism, operating on the live history. We deliberately do NOT set MaxContextWindowTokens/
@@ -227,7 +268,10 @@ internal static class ServerComposition
                 // Cap the model to a single tool call per response (no parallel tool calls).
                 AllowMultipleToolCalls = false,
 
-                Instructions = AssistantInstructions.System,
+                // When the Exa web-search tools failed to load at startup (fail-soft empty list), the
+                // instructions drop the "use web search" guidance and tell the model not to claim it
+                // searched — otherwise the prompt would steer it to call a tool that isn't present.
+                Instructions = AssistantInstructions.ForWebSearch(exaWebSearchTools.Count > 0),
 
                 // Explicit model-output cap. Restores the max token response limit the harness used to
                 // auto-set from HarnessAgentOptions.MaxOutputTokens — which we no longer set (that property is
@@ -235,8 +279,9 @@ internal static class ServerComposition
                 // above). Set here directly so dropping MaxOutputTokens doesn't silently uncap output.
                 MaxOutputTokens = DefaultMaxOutputTokens,
 
-                Tools = BuildAgentTools(emailTools, jsonOptions),
+                Tools = BuildAgentTools(emailTools, exaWebSearchTools, jsonOptions),
 
+                // Turned this off to test using a model from MS which failed with this param
                 Reasoning = new() { Effort = ReasoningEffort.Medium },
             },
         });
@@ -259,7 +304,16 @@ internal static class ServerComposition
         // withIsolation:false is the single-user setting — isolation is the multi-user knob and is a
         // hard requirement for any exposed/multi-user deployment (see SERVER-SECURITY-NOTES.md).
         ISnapshotStore snapshotStore = storage.SnapshotStore;
-        var durableSessionStore = new MyAgentSessionStore(snapshotStore);
+        // Wrap the write path so a durable snapshot WRITE failure — a completed turn not persisted, i.e.
+        // silent memory loss — emails the owner before rethrowing. The failure surfaces through the host's
+        // session-save path, OUTSIDE the agent streaming path StreamErrorReportingAgent guards, so it is
+        // otherwise unreported. Reads/archives pass through; the history reader below keeps the raw store
+        // (it never writes).
+        var durableSessionStore = new MyAgentSessionStore(
+            new NotifyingSnapshotStore(
+                snapshotStore,
+                emailTools,
+                diagnosticLoggerFactory.CreateLogger<NotifyingSnapshotStore>()));
         hostedAgent.WithSessionStore(durableSessionStore, withIsolation: false);
 
         // DESIGN TRIP-WIRE — stale-conversation recovery is intentionally NOT composed here. The design
@@ -276,16 +330,24 @@ internal static class ServerComposition
         // setter, not in StateBag) and the AG-UI host saves its own session by reference, so the repair
         // needs reflection into preview internals to persist cross-turn.
         return new AssistantServer(
-            // baseAgent wrapped in StreamErrorLoggingAgent, a debug-level diagnostic that surfaces the real
-            // exception behind the AG-UI host's generic streaming error (enable via the Logging config).
+            // baseAgent wrapped in StreamErrorReportingAgent, which logs the real exception behind the AG-UI
+            // host's generic streaming error (EventId AgentRunFailed = 2001) and emails the owner on any
+            // genuine run failure — the only failure signal for an unattended Routine and the plain-output
+            // Playground. A user Stop / host shutdown is excluded (not a failure).
+            // ConversationIdTaggingAgent wraps baseAgent INNERMOST (closest to the harness agent that creates
+            // the gen_ai spans) so it can park the conversation id in an AsyncLocal just before the inner chain
+            // starts those activities, letting the OpenTelemetry enricher stamp gen_ai.conversation.id for
+            // multi-turn eval. See ConversationIdScope / ConversationIdTaggingAgent for the why (span-level, not
+            // ChatOptions.ConversationId).
             new AgenticUIAgent(
-                new StreamErrorLoggingAgent(baseAgent, diagnosticLoggerFactory.CreateLogger<StreamErrorLoggingAgent>()),
+                new StreamErrorReportingAgent(new ConversationIdTaggingAgent(baseAgent), diagnosticLoggerFactory.CreateLogger<StreamErrorReportingAgent>(), emailTools),
                 jsonOptions),
             baseAgent,
             new DurableHistoryReader(snapshotStore),
             durableSessionStore,
             approvalStore,
-            humanOnlyPolicy);
+            humanOnlyPolicy,
+            emailTools);
     }
 
     /// <summary>
@@ -350,12 +412,16 @@ internal static class ServerComposition
 
     /// <summary>
     /// Builds the agent's tool list: the gated example tool, the two email tools (the recipient split carries
-    /// the security model), and the un-gated agentic-UI display tools.
+    /// the security model), the un-gated agentic-UI display tools, and the un-gated Exa web-search tools.
     /// </summary>
     /// <param name="emailTools">The outbound-email sender backing send_email / send_self_email.</param>
+    /// <param name="exaWebSearchTools">The Exa MCP web-search tools (read-only, un-gated); empty if Exa was unreachable at startup.</param>
     /// <param name="jsonOptions">The serializer options carrying the agentic-UI serializer context.</param>
     /// <returns>The agent's tool list.</returns>
-    private static IList<AITool> BuildAgentTools(EmailTools emailTools, JsonSerializerOptions jsonOptions)
+    private static IList<AITool> BuildAgentTools(
+        EmailTools emailTools,
+        IReadOnlyList<AITool> exaWebSearchTools,
+        JsonSerializerOptions jsonOptions)
     {
         return
         [
@@ -415,6 +481,12 @@ internal static class ServerComposition
                 name: "show_images",
                 description: "Show one or more images to the user inline, alongside your text answer.",
                 jsonOptions),
+
+            // Exa web-search tools (web_search_exa / web_fetch_exa / web_search_advanced_exa) from the
+            // hosted MCP server — UN-GATED (read-only, no side effects; same classification as the display
+            // tools above). This replaces the harness's default hosted web search (see DisableWebSearch).
+            // Empty when Exa was unreachable at startup (fail-soft — see ExaMcpTools.CreateAsync).
+            .. exaWebSearchTools,
         ];
     }
 }

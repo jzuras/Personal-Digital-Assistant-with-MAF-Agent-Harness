@@ -3,4 +3,5 @@
   <Project Path="MuseLite.ApprovalPolicy/MuseLite.ApprovalPolicy.csproj" />
   <Project Path="MuseLite.DurableContext/MuseLite.DurableContext.csproj" />
   <Project Path="MuseLite/MuseLite.csproj" Id="3ec4cb50-94f8-4acd-b804-153d58c334b2" />
+  <Project Path="MuseLite.RoutineClient/MuseLite.RoutineClient.csproj" />
 </Solution>

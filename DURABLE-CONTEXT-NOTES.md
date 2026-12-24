@@ -56,6 +56,14 @@ provider retention — and a whole class of "the provider forgot my conversation
 occur. (Token cost is unchanged — the model bills the full history either way; only request bandwidth
 grows, and prompt-prefix caching absorbs most of the cost.)
 
+**Telemetry consequence.** `store=false` also collides with the framework's GenAI telemetry: the
+multi-turn-eval id (`gen_ai.conversation.id`) is read only from `ChatOptions.ConversationId`, which on
+the Azure Responses provider *is* `previous_response_id` and must stay empty under `store=false`
+(setting it fails the request). So the id is stamped with a span enricher on *our own* spans instead —
+and on a Foundry hosted agent that makes the duplicate gen_ai spans **load-bearing**: the platform
+emits its own spans we cannot tag, so only ours carry the id, which means we cannot drop our (duplicate)
+trace export there without losing multi-turn evaluation.
+
 ## The payoff: this closed the Part 2 security hole
 
 Part 2 of the series ended on an honest asterisk: to make human-in-the-loop approval work across the

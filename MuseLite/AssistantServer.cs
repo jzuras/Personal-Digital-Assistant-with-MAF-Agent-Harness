@@ -17,10 +17,12 @@ namespace MuseLite;
 /// <param name="SessionStore">The durable one-context session store.</param>
 /// <param name="ApprovalStore">The durable approval-rule store for the approvals endpoint.</param>
 /// <param name="HumanOnlyPolicy">The human-only floor, re-checked server-side on approval persist.</param>
+/// <param name="EmailTools">The owner-notification sender, reused by failure-notification paths (e.g. the routine launcher).</param>
 internal sealed record AssistantServer(
     AgenticUIAgent Agent,
     AIAgent BaseAgent,
     DurableHistoryReader HistoryReader,
     MyAgentSessionStore SessionStore,
     ApprovalRuleStore ApprovalStore,
-    HumanOnlyPolicy HumanOnlyPolicy);
+    HumanOnlyPolicy HumanOnlyPolicy,
+    EmailTools EmailTools);

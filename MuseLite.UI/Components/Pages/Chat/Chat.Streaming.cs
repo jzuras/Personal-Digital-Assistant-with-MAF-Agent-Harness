@@ -62,7 +62,19 @@ public partial class Chat
         // replaying history. See RespondToApprovalAsync.
         var runOptions = new ChatClientAgentRunOptions(new ChatOptions
         {
-            RawRepresentationFactory = _ => new RunAgentInput { ThreadId = this.ThreadId, Resume = resume },
+            RawRepresentationFactory = _ => new RunAgentInput
+            {
+                ThreadId = this.ThreadId,
+                Resume = resume,
+
+                // The conversation id for telemetry eval-grouping, forwarded untouched (ForwardedProperties is
+                // the AG-UI application pass-through), decoupled from the stable ThreadId above (see the
+                // ConversationId property for why). The server reads this EXACT key from ForwardedProperties to
+                // recover it — this literal must match the key the server looks for, or the id silently falls
+                // back to the thread id.
+                ForwardedProperties = JsonSerializer.SerializeToElement(
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["conversationId"] = this.ConversationId }),
+            },
         });
 
         try

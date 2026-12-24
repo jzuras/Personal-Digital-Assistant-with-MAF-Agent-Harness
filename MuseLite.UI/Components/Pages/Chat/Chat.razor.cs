@@ -14,7 +14,8 @@ namespace MuseLite.UI.Components.Pages.Chat;
 /// This class is split across several partial files by responsibility, all in this folder:
 /// <list type="bullet">
 /// <item><c>Chat.razor.cs</c> — this core file: DI, lifecycle, shared state, disposal.</item>
-/// <item><c>Chat.Connection.cs</c> — reachability probes, the reconnect loop, hydration.</item>
+/// <item><c>Chat.Connection.cs</c> — the chat warm-up probe, the reconnect loop, and manual retry.</item>
+/// <item><c>Chat.Operations.cs</c> — the custom-operations probe (history/reset/remember) and history hydration.</item>
 /// <item><c>Chat.Send.cs</c> — sending a turn, outbound-message building, the supersede guard.</item>
 /// <item><c>Chat.Streaming.cs</c> — the AG-UI streaming engine.</item>
 /// <item><c>Chat.Approvals.cs</c> — approve / deny / always-approve.</item>
@@ -53,6 +54,21 @@ public partial class Chat : IAsyncDisposable
     /// once per component instance; a page reload mints a new one (see the resume caveat in the design notes).
     /// </summary>
     private string ThreadId { get; } = Guid.NewGuid().ToString();
+
+    /// <summary>
+    /// Client-owned conversation id, carried to the server on every turn via
+    /// <c>RunAgentInput.ForwardedProperties</c> and stamped as <c>gen_ai.conversation.id</c> so eval groups a
+    /// conversation's turns. Deliberately decoupled from <see cref="ThreadId"/>: the thread id stays stable for
+    /// the circuit because the approval-resume binding rides it, whereas this rotates when the user starts a new
+    /// conversation (see <c>NewConversationAsync</c>), so a reset begins a distinct eval conversation without
+    /// disturbing that binding. A page reload mints a fresh one along with a new thread id.
+    /// <para>
+    /// Safe against an in-flight turn: <c>ResetBlocked</c> prevents a reset — and thus a rotation of this id —
+    /// while any turn (including an approval-resume turn) is active, so the value a turn's
+    /// <c>RawRepresentationFactory</c> reads live cannot change mid-turn.
+    /// </para>
+    /// </summary>
+    private string ConversationId { get; set; } = Guid.NewGuid().ToString();
     private ChatMessage? CurrentResponseMessage { get; set; }
     private CancellationTokenSource? CurrentResponseCancellation { get; set; }
 
@@ -313,6 +329,14 @@ internal enum ConnectionStatus
 
     /// <summary>The server could not be reached; the banner offers retry and a loop reconnects.</summary>
     Offline,
+
+    /// <summary>
+    /// The server was reached (or a token could not even be acquired), but authentication/authorization
+    /// failed — a bearer token could not be obtained client-side, or the edge rejected it (401/403). Distinct
+    /// from <see cref="Offline"/>: retrying the same bad credential will not help until sign-in/authorization
+    /// is fixed, so the banner says so rather than implying a transient outage.
+    /// </summary>
+    AuthFailed,
 }
 
 /// <summary>

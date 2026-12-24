@@ -25,15 +25,23 @@
     <div class="connection-panel @ConnectionCssClass">
         <div class="connection-detail">
             <span class="connection-title">
-                @(Connection == ConnectionStatus.Connecting ? "Connecting to the assistant…" : "The assistant is offline")
+                @(Connection switch
+                {
+                    ConnectionStatus.Connecting => "Connecting to the assistant…",
+                    ConnectionStatus.AuthFailed => "Authentication to the agent failed",
+                    _ => "The assistant is offline",
+                })
             </span>
             <span class="connection-text">
-                @(Connection == ConnectionStatus.Connecting
-                    ? "Reaching the agent server."
-                    : "Can’t reach the agent server — make sure it’s running. This will reconnect automatically.")
+                @(Connection switch
+                {
+                    ConnectionStatus.Connecting => "Reaching the agent server.",
+                    ConnectionStatus.AuthFailed => $"Couldn’t acquire a token for {AgentAuthScope}. If you’re running locally, check that you’re signed in to the Azure CLI and that it’s authorized for this API, then Retry. Otherwise confirm you’re signed in to the right tenant.",
+                    _ => "Can’t reach the agent server — make sure it’s running. This will reconnect automatically.",
+                })
             </span>
         </div>
-        @if (Connection == ConnectionStatus.Offline)
+        @if (Connection == ConnectionStatus.Offline || Connection == ConnectionStatus.AuthFailed)
         {
             <div class="connection-actions">
                 <button class="connection-retry" @onclick="RetryNowAsync">Retry now</button>

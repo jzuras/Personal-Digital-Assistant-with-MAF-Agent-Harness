@@ -33,6 +33,8 @@ internal sealed partial class RoutineRunLauncher
 
     private ILogger Logger { get; }
 
+    private EmailTools Email { get; }
+
     private Func<string> LoopbackBaseAddress { get; }
 
     /// <summary>
@@ -47,6 +49,7 @@ internal sealed partial class RoutineRunLauncher
     /// <param name="clientFactory">Factory for the loopback HTTP client.</param>
     /// <param name="lifetime">Host lifetime; a background run is cancelled on shutdown.</param>
     /// <param name="logger">Sink for run start/completion/failure diagnostics.</param>
+    /// <param name="email">Owner-notification sender; emailed (best-effort) when a background run fails.</param>
     /// <param name="loopbackBaseAddress">
     /// Resolves this server's own base address at launch time (listen addresses are only known
     /// after startup, so this is a deferred lookup rather than a constructor value).
@@ -55,16 +58,19 @@ internal sealed partial class RoutineRunLauncher
         IHttpClientFactory clientFactory,
         IHostApplicationLifetime lifetime,
         ILogger logger,
+        EmailTools email,
         Func<string> loopbackBaseAddress)
     {
         ArgumentNullException.ThrowIfNull(clientFactory);
         ArgumentNullException.ThrowIfNull(lifetime);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(email);
         ArgumentNullException.ThrowIfNull(loopbackBaseAddress);
 
         this.ClientFactory = clientFactory;
         this.Lifetime = lifetime;
         this.Logger = logger;
+        this.Email = email;
         this.LoopbackBaseAddress = loopbackBaseAddress;
     }
 
@@ -118,7 +124,26 @@ internal sealed partial class RoutineRunLauncher
             string snippet = text.Length > RoutineRunLauncher.MaxLoggedTextChars
                 ? "(truncated)… " + text[^RoutineRunLauncher.MaxLoggedTextChars..]
                 : text;
-            LogRunCompleted(this.Logger, (int)response.StatusCode, snippet.Length > 0 ? snippet : body);
+            string output = snippet.Length > 0 ? snippet : body;
+
+            if (response.IsSuccessStatusCode is true)
+            {
+                LogRunCompleted(this.Logger, (int)response.StatusCode, output);
+            }
+            else
+            {
+                // A non-success status is a failure that never threw: the loopback call failed before or
+                // around the agent run (adapter/binder 4xx, middleware 5xx, session load) and does NOT
+                // surface through the agent-streaming error handler. Report it like a thrown failure.
+                LogRunFailedStatus(this.Logger, (int)response.StatusCode, output);
+                await this.Email.TryNotifyOwnerAsync(
+                    "MuseLite routine run FAILED",
+                    "A scheduled MuseLite routine run returned a non-success HTTP status "
+                        + $"({(int)response.StatusCode}) from the loopback /invocations call - the failure "
+                        + "occurred before or around the agent run, so it is reported only here.\n\n"
+                        + $"Response body (raw, unsanitized machine output, truncated):\n{output}",
+                    this.Logger).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -128,6 +153,12 @@ internal sealed partial class RoutineRunLauncher
         catch (Exception exception)
         {
             LogRunFailed(this.Logger, exception);
+            await this.Email.TryNotifyOwnerAsync(
+                "MuseLite routine run FAILED",
+                "A scheduled MuseLite routine run failed to execute (the loopback dispatch itself threw - "
+                    + "distinct from an agent error mid-run, which is reported separately).\n\n"
+                    + EmailTools.DescribeError(exception),
+                this.Logger).ConfigureAwait(false);
         }
 #pragma warning restore CA1031
         finally
@@ -136,10 +167,12 @@ internal sealed partial class RoutineRunLauncher
         }
     }
 
+    // EventId 40xx range (routine runner) — see the EventId-range registry in EmailTools.
+
     /// <summary>Logs the start of a background routine run.</summary>
     /// <param name="logger">The sink.</param>
     /// <param name="baseAddress">The loopback base address the run targets.</param>
-    [LoggerMessage(EventId = 1, Level = LogLevel.Information,
+    [LoggerMessage(EventId = 4001, EventName = "RoutineRunStarted", Level = LogLevel.Information,
         Message = "Routine run started in background (loopback {BaseAddress}/invocations).")]
     private static partial void LogRunStarted(ILogger logger, string baseAddress);
 
@@ -147,20 +180,28 @@ internal sealed partial class RoutineRunLauncher
     /// <param name="logger">The sink.</param>
     /// <param name="statusCode">The loopback response status code.</param>
     /// <param name="text">The assistant text (or raw body when no text was recognized), truncated.</param>
-    [LoggerMessage(EventId = 2, Level = LogLevel.Information,
+    [LoggerMessage(EventId = 4002, EventName = "RoutineRunCompleted", Level = LogLevel.Information,
         Message = "Routine run finished (loopback status {StatusCode}). Assistant output: {Text}")]
     private static partial void LogRunCompleted(ILogger logger, int statusCode, string text);
 
     /// <summary>Logs cancellation of a background routine run during host shutdown.</summary>
     /// <param name="logger">The sink.</param>
-    [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
+    [LoggerMessage(EventId = 4003, EventName = "RoutineRunCancelled", Level = LogLevel.Warning,
         Message = "Routine run cancelled (host shutting down).")]
     private static partial void LogRunCancelled(ILogger logger);
 
-    /// <summary>Logs a failed background routine run.</summary>
+    /// <summary>Logs a failed background routine run (the loopback dispatch itself threw).</summary>
     /// <param name="logger">The sink.</param>
     /// <param name="exception">The failure.</param>
-    [LoggerMessage(EventId = 4, Level = LogLevel.Error,
+    [LoggerMessage(EventId = 4004, EventName = "RoutineRunFailed", Level = LogLevel.Error,
         Message = "Routine run failed.")]
     private static partial void LogRunFailed(ILogger logger, Exception exception);
+
+    /// <summary>Logs a routine run whose loopback call returned a non-success HTTP status (no exception thrown).</summary>
+    /// <param name="logger">The sink.</param>
+    /// <param name="statusCode">The non-success loopback response status code.</param>
+    /// <param name="text">The response body (or recognized text), truncated.</param>
+    [LoggerMessage(EventId = 4005, EventName = "RoutineRunFailedStatus", Level = LogLevel.Error,
+        Message = "Routine run failed: loopback returned non-success status {StatusCode}. Body: {Text}")]
+    private static partial void LogRunFailedStatus(ILogger logger, int statusCode, string text);
 }

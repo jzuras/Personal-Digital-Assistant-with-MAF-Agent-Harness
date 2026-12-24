@@ -1,23 +1,17 @@
-using System.Text;
-using MuseLite.UI.Models;
+using Azure.Identity;
 using Microsoft.Extensions.AI;
 
 namespace MuseLite.UI.Components.Pages.Chat;
 
-// Connection cluster: the two reachability probes (chat warm-up + the SOFT custom-operations probe), the
-// background auto-reconnect loop, manual retry, and history hydration. See Chat.razor.cs for the shared
-// state these read and write.
+// Connection cluster: the chat warm-up reachability probe (the hard gate), the background auto-reconnect
+// loop that drives both it and the SOFT custom-operations probe, and manual retry. The custom-operations
+// probe + history hydration it performs live in Chat.Operations.cs. See Chat.razor.cs for the shared state
+// these read and write.
 public partial class Chat
 {
     /// <summary>Backoff bounds for the auto-reconnect loop.</summary>
     private const int InitialRetryDelayMs = 1_000;
     private const int MaxRetryDelayMs = 8_000;
-
-    /// <summary>True when the custom operations are reachable, so history/reset/remember are available.</summary>
-    private bool OperationsAvailable => this.OperationsConnection == ConnectionStatus.Online;
-
-    /// <summary>True when the custom operations are unreachable — binds the disabled state of their dependent controls.</summary>
-    private bool OperationsUnavailable => this.OperationsAvailable is false;
 
     /// <summary>
     /// True when a completed connectivity check says the client is not online — drives the connection banner
@@ -26,25 +20,42 @@ public partial class Chat
     /// </summary>
     private bool ConnectionPending => this.InitialConnectDone && this.Connection != ConnectionStatus.Online;
 
+    /// <summary>
+    /// The configured Entra scope the agent token is requested for (e.g. <c>api://&lt;client-id&gt;/.default</c>),
+    /// surfaced in the auth-failure banner and log so the remediation can name the exact resource. Falls back
+    /// to a generic phrase when unset (the anonymous local target never reaches the auth-failure path).
+    /// </summary>
+    private string AgentAuthScope => this.Configuration["AgentAuthScope"] ?? "the agent's API";
+
     /// <summary>CSS modifier class for the connection banner, by status.</summary>
     private string ConnectionCssClass => this.Connection switch
     {
         ConnectionStatus.Offline => "connection-offline",
         ConnectionStatus.Connecting => "connection-connecting",
+        ConnectionStatus.AuthFailed => "connection-auth-failed",
         _ => "connection-online",
     };
 
     /// <summary>
-    /// Makes one attempt to reach the agent by POSTing a no-op <c>x-client-warmup</c> invocation. A hosted
-    /// Foundry agent exposes no client-reachable readiness endpoint, so this synthesizes one on the only
-    /// path the gateway proxies (<c>invocations</c>): the server answers the header with <c>204</c> before
-    /// the agent runs, so no model is called and no durable state is written — and the inbound request alone
-    /// wakes a scaled-to-zero micro-VM, so a reachable agent is also a warm one for the first real turn. Any
-    /// HTTP response means reachable; a connection-level failure (<see cref="HttpRequestException"/> with no
-    /// status, or a timeout) means not. Pure I/O with no component-state mutation, safe to call from the
-    /// background loop; callers apply the result on the render thread. Identical local and hosted.
+    /// Makes one attempt to reach the agent by POSTing a no-op <c>x-client-warmup</c> invocation, returning
+    /// a three-way outcome. A hosted agent exposes no client-reachable readiness endpoint, so this synthesizes
+    /// one on the only path the gateway proxies (<c>invocations</c>): the server answers the header with
+    /// <c>204</c> before the agent runs, so no model is called and no durable state is written — and the
+    /// inbound request alone wakes a scaled-to-zero micro-VM, so a reachable agent is also a warm one for the
+    /// first real turn.
+    /// <para>
+    /// Only a <c>2xx</c> is <see cref="AgentReachability.Online"/>. A token that cannot be acquired
+    /// client-side, or an edge rejection (<c>401</c>/<c>403</c>), is <see cref="AgentReachability.AuthFailed"/>
+    /// — a credential/authorization problem that retrying the same token will not clear, so it is surfaced
+    /// distinctly rather than as a transient outage. Everything else — a connection-level failure
+    /// (<see cref="HttpRequestException"/> with no status, or a timeout) or any other non-success status
+    /// (e.g. a stale-bits <c>404</c> or a crash/cold-start <c>503</c>) — is <see cref="AgentReachability.Unreachable"/>,
+    /// which the loop keeps retrying with backoff.
+    /// </para>
+    /// Pure I/O with no component-state mutation, safe to call from the background loop; callers apply the
+    /// result on the render thread. Identical local and hosted.
     /// </summary>
-    private async Task<bool> WarmUpAgentAsync(CancellationToken cancellationToken)
+    private async Task<AgentReachability> WarmUpAgentAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -62,117 +73,97 @@ public partial class Chat
 
             using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken);
             this.Logger.LogDebug("Agent warm-up returned {Status}.", (int)response.StatusCode);
-            return true;
+
+            if (response.IsSuccessStatusCode is true)
+            {
+                return AgentReachability.Online;
+            }
+
+            // For an auth-protected agent, 401 = the request was rejected as unauthenticated / with an
+            // invalid token, and 403 = authenticated but not authorized for this agent. Both are credential /
+            // authorization problems the user must fix (sign in, get authorized), so they map to AuthFailed
+            // rather than looking like a transient outage.
+            if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized
+                or System.Net.HttpStatusCode.Forbidden)
+            {
+                return AgentReachability.AuthFailed;
+            }
+
+            // Any other non-success status (e.g. a 404 for an unmapped route, or a 5xx from a server that is
+            // up but not serving a usable agent): reached the server but got no usable response — treat as
+            // unreachable so the loop keeps retrying.
+            return AgentReachability.Unreachable;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested is true)
         {
             // Our own cancellation (disposing, or a manual retry restarting the loop); not a reachability
             // signal. The caller discards this.
-            return false;
+            return AgentReachability.Unreachable;
+        }
+        catch (AuthenticationFailedException)
+        {
+            // The bearer token could not be acquired at all — DefaultAzureCredential threw before any HTTP
+            // call (not signed in, consent missing/revoked, the API not exposed, or the dev client's id
+            // changed). Also covers CredentialUnavailableException (a subtype). This is the case that
+            // previously went uncaught and left the banner stuck on "Connecting…" forever. The actionable
+            // one-liner is logged once on the state transition (ApplyAgentReachability).
+            return AgentReachability.AuthFailed;
         }
         catch (HttpRequestException ex) when (ex.StatusCode is null)
         {
             // No HTTP status => the request never reached the agent (connection refused / DNS / socket): the
             // "agent not running yet" signal. Logged once on the state transition, not per retry attempt.
-            return false;
+            return AgentReachability.Unreachable;
         }
         catch (TaskCanceledException)
         {
             // HttpClient request timeout (distinct from our own cancellation above) => unreachable.
-            return false;
+            return AgentReachability.Unreachable;
         }
     }
 
     /// <summary>
-    /// Builds a POST to the agent's <c>/invocations</c> route carrying an <c>x-client-op</c> header — the
-    /// gateway-legal way the client reaches the server's custom durable operations (history / reset /
-    /// approvals). The protocol-only hosted gateway refuses sibling routes like <c>/history</c>, but forwards
-    /// the <c>x-client-*</c> namespace, and the server dispatches on this header before any chat parsing. Uses
-    /// the same endpoint + query + bearer auth as chat (the <c>"agent"</c> client), so one config value and
-    /// one auth path cover chat and the custom ops in every environment.
+    /// Applies a <see cref="WarmUpAgentAsync"/> outcome to the agent's <see cref="Connection"/> state. This
+    /// is the chat gate — any non-online state disables input. Must run on the render thread.
     /// </summary>
-    /// <param name="op">The operation name (<c>history</c> / <c>reset</c> / <c>approvals</c>).</param>
-    /// <param name="content">The request body, or <see langword="null"/> for a body-less op.</param>
-    /// <returns>The request message; the caller owns disposal and sends it on the <c>"agent"</c> client.</returns>
-    private HttpRequestMessage CreateAgentOpRequest(string op, HttpContent? content)
+    private void ApplyAgentReachability(AgentReachability outcome)
     {
-        string endpoint = this.Configuration["AgentEndpoint"] ?? "invocations";
-        string query = this.Configuration["AgentEndpointQuery"] ?? string.Empty;
-        var request = new HttpRequestMessage(HttpMethod.Post, $"{endpoint}{query}") { Content = content };
-        request.Headers.TryAddWithoutValidation("x-client-op", op);
-        return request;
-    }
+        if (outcome != AgentReachability.Online)
+        {
+            // A non-online outcome is either a plain connectivity failure (Offline — the loop keeps retrying)
+            // or an authentication/authorization failure (AuthFailed — a token could not be acquired or was
+            // rejected at the edge). Log once on entering each state — the loop probes repeatedly and we do
+            // not want a line per attempt. (A mid-turn drop logs its own message and sets Offline before
+            // reaching here, so this will not double-log that case.)
+            ConnectionStatus target = (outcome == AgentReachability.AuthFailed)
+                ? ConnectionStatus.AuthFailed
+                : ConnectionStatus.Offline;
 
-    /// <summary>
-    /// Makes one attempt to reach the server's history operation (POST <c>/invocations</c> with
-    /// <c>x-client-op: history</c>). Reaching it (any HTTP response, including an empty history) means the
-    /// server's custom ops are up; a connection-level failure means they are not. The call doubles as
-    /// hydration: a clean reach carries the stored transcript back. Pure I/O with no component-state
-    /// mutation, safe to call from the background loop; callers apply the result via
-    /// <see cref="ApplyOperationsProbe"/> on the render thread. This state is SOFT — it never gates chat, only
-    /// the features that depend on it (history / reset / remember).
-    /// </summary>
-    private async Task<OperationsProbe> ProbeOperationsAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            HttpClient httpClient = this.HttpClientFactory.CreateClient("agent");
-            using HttpRequestMessage request = this.CreateAgentOpRequest(
-                "history", new StringContent("{}", Encoding.UTF8, "application/json"));
-
-            using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            var history = await response.Content.ReadFromJsonAsync<List<HistoryMessage>>(cancellationToken);
-            return new OperationsProbe(Reached: true, History: history, Errored: false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested is true)
-        {
-            // Our own cancellation; the caller discards this. Not a reachability signal.
-            return new OperationsProbe(Reached: false, History: null, Errored: false);
-        }
-        catch (HttpRequestException ex) when (ex.StatusCode is null)
-        {
-            // No HTTP status => the request never reached the server (connection refused / DNS / socket).
-            // Logged once on the state transition, not per retry attempt.
-            return new OperationsProbe(Reached: false, History: null, Errored: false);
-        }
-        catch (TaskCanceledException)
-        {
-            // HttpClient request timeout => unreachable.
-            return new OperationsProbe(Reached: false, History: null, Errored: false);
-        }
-        catch (Exception ex)
-        {
-            // Reached the server but the history call itself failed (e.g. a non-success status from
-            // EnsureSuccessStatusCode). Don't treat as offline over a data error — reachable, empty chat.
-            this.Logger.LogWarning(ex, "History hydration failed; starting with an empty chat.");
-            return new OperationsProbe(Reached: true, History: null, Errored: true);
-        }
-    }
-
-    /// <summary>
-    /// Applies a <see cref="WarmUpAgentAsync"/> result to the agent's <see cref="Connection"/> state. This
-    /// is the chat gate — offline/connecting disables input. Must run on the render thread.
-    /// </summary>
-    private void ApplyAgentReachability(bool reached)
-    {
-        if (reached is false)
-        {
-            // Log the outage once, on entering offline — the loop probes repeatedly and we do not want a
-            // line per attempt. (A mid-turn drop logs its own message and sets Offline before reaching here,
-            // so this will not double-log that case.)
-            if (this.Connection != ConnectionStatus.Offline)
+            if (this.Connection != target)
             {
-                this.Logger.LogInformation("Agent not reachable; retrying until it returns.");
+                if (target == ConnectionStatus.AuthFailed)
+                {
+                    this.Logger.LogWarning(
+                        "Agent authentication failed: could not acquire a token for {Scope}. Two common "
+                        + "local-dev causes: (1) you are not signed in to the Azure CLI — run az login; or "
+                        + "(2) the Azure CLI (app id 04b07795-8ddb-461a-bbee-02f9e1bf7b46) is not listed in "
+                        + "this API's authorized client applications — add it there. Otherwise confirm you "
+                        + "are signed in to the correct tenant.",
+                        this.AgentAuthScope);
+                }
+                else
+                {
+                    this.Logger.LogInformation("Agent not reachable; retrying until it returns.");
+                }
             }
 
-            this.Connection = ConnectionStatus.Offline;
+            this.Connection = target;
             return;
         }
 
-        // Coming back from an outage: one line to mark recovery (skipped on the first successful connect,
-        // where the status is still Connecting rather than Offline).
-        if (this.Connection == ConnectionStatus.Offline)
+        // Coming back from a non-online state: one line to mark recovery (skipped on the first successful
+        // connect, where the status is still Connecting rather than Offline/AuthFailed).
+        if (this.Connection is ConnectionStatus.Offline or ConnectionStatus.AuthFailed)
         {
             this.Logger.LogInformation("Agent reachable again.");
         }
@@ -185,42 +176,6 @@ public partial class Chat
         }
 
         this.Connection = ConnectionStatus.Online;
-    }
-
-    /// <summary>
-    /// Applies a <see cref="ProbeOperationsAsync"/> result to the <see cref="OperationsConnection"/> state
-    /// and, on the first clean reach, paints the hydrated transcript. The operations are SOFT — this never
-    /// touches the chat gate. Must run on the render thread.
-    /// </summary>
-    private void ApplyOperationsProbe(OperationsProbe probe)
-    {
-        if (probe.Reached is false)
-        {
-            if (this.OperationsConnection != ConnectionStatus.Offline)
-            {
-                this.Logger.LogInformation(
-                    "Custom operations not reachable; history/reset/remember are unavailable until they return.");
-            }
-
-            this.OperationsConnection = ConnectionStatus.Offline;
-            return;
-        }
-
-        if (this.OperationsConnection == ConnectionStatus.Offline)
-        {
-            this.Logger.LogInformation("Custom operations reachable again.");
-        }
-
-        // Hydrate the stored transcript only on the FIRST successful reach, and never after the
-        // user has started a turn (AddUserMessageAsync also sets InitialHydrationDone) — otherwise a late
-        // or reconnect hydration would repaint prior history on top of the live conversation.
-        if (probe.Errored is false && this.InitialHydrationDone is false)
-        {
-            this.ApplyHydratedHistory(probe.History);
-        }
-
-        this.InitialHydrationDone = true;
-        this.OperationsConnection = ConnectionStatus.Online;
     }
 
     /// <summary>
@@ -247,43 +202,6 @@ public partial class Chat
 
         ChatMessageItem.NotifyChanged(notice);
         this.OfflineNoticeMessage = null;
-    }
-
-    /// <summary>
-    /// Paints the server's stored transcript into the chat so a freshly-opened client shows the whole
-    /// conversation instead of starting blank. The server owns history (one durable context); this appends
-    /// the minimal {role, text} projection returned by its <c>/history</c> endpoint.
-    /// </summary>
-    private void ApplyHydratedHistory(List<HistoryMessage>? history)
-    {
-        if (history is not { Count: > 0 })
-        {
-            return;
-        }
-
-        foreach (HistoryMessage item in history)
-        {
-            ChatRole role = (string.Equals(item.Role, "user", StringComparison.Ordinal) is true)
-                ? ChatRole.User
-                : ChatRole.Assistant;
-            var message = new ChatMessage(role, item.Text);
-
-            // Re-attach an inline image gallery the server reconstructed for this answer from the stored
-            // show_images result — the same AdditionalProperties stash the live streaming path sets, so
-            // ChatMessageItem renders the gallery beneath the hydrated answer exactly as it did live.
-            if (item.Images is { Images.Count: > 0 } hydratedImages)
-            {
-                message.AdditionalProperties ??= new AdditionalPropertiesDictionary();
-                message.AdditionalProperties[ImagesPropertyKey] = hydratedImages;
-            }
-
-            this.Messages.Add(message);
-        }
-
-        // The server already holds this history, so it must NOT be re-sent as new input on the next
-        // turn. Advance the delta checkpoint past the hydrated messages (BuildOutboundMessages sends
-        // only the messages after statefulMessageCount).
-        this.StatefulMessageCount = this.Messages.Count;
     }
 
     /// <summary>Starts (or restarts) the background auto-reconnect loop.</summary>
@@ -317,8 +235,9 @@ public partial class Chat
                 }
             }
 
-            bool agentReached = this.Connection == ConnectionStatus.Online
-                || await this.WarmUpAgentAsync(cancellationToken);
+            AgentReachability agentReachability = (this.Connection == ConnectionStatus.Online)
+                ? AgentReachability.Online
+                : await this.WarmUpAgentAsync(cancellationToken);
             OperationsProbe? operationsProbe = this.OperationsConnection == ConnectionStatus.Online
                 ? null
                 : await this.ProbeOperationsAsync(cancellationToken);
@@ -337,7 +256,7 @@ public partial class Chat
             {
                 await this.InvokeAsync(() =>
                 {
-                    this.ApplyAgentReachability(agentReached);
+                    this.ApplyAgentReachability(agentReachability);
                     if (operationsProbe is { } probe)
                     {
                         this.ApplyOperationsProbe(probe);
@@ -371,13 +290,14 @@ public partial class Chat
             this.Connection = ConnectionStatus.Connecting;
         }
 
-        bool agentReached = this.Connection == ConnectionStatus.Online
-            || await this.WarmUpAgentAsync(CancellationToken.None);
+        AgentReachability agentReachability = (this.Connection == ConnectionStatus.Online)
+            ? AgentReachability.Online
+            : await this.WarmUpAgentAsync(CancellationToken.None);
         OperationsProbe? operationsProbe = this.OperationsConnection == ConnectionStatus.Online
             ? null
             : await this.ProbeOperationsAsync(CancellationToken.None);
 
-        this.ApplyAgentReachability(agentReached);
+        this.ApplyAgentReachability(agentReachability);
         if (operationsProbe is { } probe)
         {
             this.ApplyOperationsProbe(probe);
@@ -423,26 +343,19 @@ public partial class Chat
         return false;
     }
 
-    /// <summary>
-    /// Minimal display projection returned by the server's history operation (<c>x-client-op: history</c>):
-    /// a role (<c>"user"</c> / <c>"assistant"</c>), the message text, and any inline image gallery the server
-    /// reconstructed for an assistant answer (<see cref="ImageResult"/>, <see langword="null"/> when none).
-    /// </summary>
-    /// <remarks>
-    /// Intentionally independent twin of the server-side <c>MuseLite.DurableContext.HistoryMessage</c> (the type
-    /// this deserializes) — separate deployables over the history op's JSON, no shared contract. Same
-    /// <c>{role, text, images?}</c> wire shape; each side references its own <c>ImageResult</c> copy. Keep in
-    /// sync when editing either.
-    /// </remarks>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Performance",
-        "CA1812:Avoid uninstantiated internal classes",
-        Justification = "Instantiated by System.Text.Json when deserializing the history operation's response.")]
-    private sealed record HistoryMessage(string Role, string Text, ImageResult? Images = null);
+    /// <summary>Three-way outcome of one <see cref="WarmUpAgentAsync"/> attempt.</summary>
+    private enum AgentReachability
+    {
+        /// <summary>The server answered the warm-up with a 2xx — reachable and usable.</summary>
+        Online,
 
-    /// <summary>Result of one <see cref="ProbeOperationsAsync"/> attempt.</summary>
-    /// <param name="Reached">True if the server responded at all (even with an empty history).</param>
-    /// <param name="History">The hydrated transcript when the probe reached cleanly; otherwise null.</param>
-    /// <param name="Errored">True if the server was reached but the history call itself failed.</param>
-    private readonly record struct OperationsProbe(bool Reached, List<HistoryMessage>? History, bool Errored);
+        /// <summary>No usable response: a connection-level failure, a timeout, or a non-auth error status.</summary>
+        Unreachable,
+
+        /// <summary>
+        /// A bearer token could not be acquired client-side, or the edge rejected it (401/403). An
+        /// authentication/authorization problem, not a transient outage.
+        /// </summary>
+        AuthFailed,
+    }
 }

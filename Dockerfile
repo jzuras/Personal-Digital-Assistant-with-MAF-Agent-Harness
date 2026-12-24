@@ -9,20 +9,26 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-# Restore layer: copy only the .csproj files first so restore caches independently of source edits.
-# The analyzer ProjectReference in each csproj is Condition="Exists(...)"-guarded and lives OUTSIDE this
-# context, so it is simply dropped here (local builds still enforce it).
-COPY MuseLite/MuseLite.csproj MuseLite/
-COPY MuseLite.ApprovalPolicy/MuseLite.ApprovalPolicy.csproj MuseLite.ApprovalPolicy/
-COPY MuseLite.DurableContext/MuseLite.DurableContext.csproj MuseLite.DurableContext/
-RUN dotnet restore MuseLite/MuseLite.csproj
+# Restore layer. The build settings (TargetFramework, CPM package versions, locked-restore mode, feeds,
+# SDK pin, analyzer config) are centralized in repo-root files, so copy those first, then each project's
+# .csproj + committed lock file. Restore then caches independently of source edits.
+#   - UseLocalAnalyzer=false drops the private-IP analyzer ProjectReference, which lives OUTSIDE this
+#     context (local builds still enforce it). It is absent from the lock files, so locked restore stays
+#     valid without it.
+#   - Directory.Build.targets (the nuget-audit trust gate) is intentionally NOT copied: its audit tool is
+#     a local dev dependency, absent from the image, so the gate must not run here.
+COPY Directory.Build.props Directory.Packages.props global.json NuGet.config SonarLint.xml ./
+COPY MuseLite/MuseLite.csproj MuseLite/packages.lock.json MuseLite/
+COPY MuseLite.ApprovalPolicy/MuseLite.ApprovalPolicy.csproj MuseLite.ApprovalPolicy/packages.lock.json MuseLite.ApprovalPolicy/
+COPY MuseLite.DurableContext/MuseLite.DurableContext.csproj MuseLite.DurableContext/packages.lock.json MuseLite.DurableContext/
+RUN dotnet restore MuseLite/MuseLite.csproj -p:UseLocalAnalyzer=false
 
 # Build + publish: copy the three project trees and publish the server (its ProjectReferences pull in the
 # two libraries). Framework-dependent publish runs on the aspnet runtime image below.
 COPY MuseLite/ MuseLite/
 COPY MuseLite.ApprovalPolicy/ MuseLite.ApprovalPolicy/
 COPY MuseLite.DurableContext/ MuseLite.DurableContext/
-RUN dotnet publish MuseLite/MuseLite.csproj -c Release -o /app --no-restore
+RUN dotnet publish MuseLite/MuseLite.csproj -c Release -o /app --no-restore -p:UseLocalAnalyzer=false
 
 # ---- runtime ----
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
